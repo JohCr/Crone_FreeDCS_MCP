@@ -1,0 +1,58 @@
+"""Gelände-Tools mit einem künstlichen DCS-Export testen (schreibt nur in ein Temp-Verzeichnis)."""
+import math
+import sys
+import tempfile
+from pathlib import Path
+
+from dcs_mcp_local import paths, tools  # noqa: F401
+from dcs_mcp_local.tools import session, terrain
+
+tmp = Path(tempfile.mkdtemp())
+paths.DATA_DIR = tmp / "data"
+terrain._export_dir = lambda: tmp / "export"  # type: ignore[assignment]
+(tmp / "export").mkdir(parents=True)
+
+mid = session.new_miz("Caucasus")["mission_id"]
+m = session.SESSIONS[mid].mission
+from dcs_mcp_local.core import to_point  # noqa: E402
+c = to_point(m, {"lat": 42.18, "lon": 42.48})
+step, n = 100.0, 201
+x0, y0 = c.x - 10000, c.y - 10000
+# künstliches Gelände: Hügel (500 m) in der Mitte, Wasser im Westen, Straße Nord-Süd bei y0+15000
+with open(tmp / "export" / "Caucasus_test.txt", "w") as f:
+    f.write(f"Caucasus {x0} {y0} {step} {n} {n}\n")
+    for i in range(n):
+        row = []
+        for j in range(n):
+            d = math.hypot(i - 100, j - 100)
+            h = int(500 * math.exp(-(d / 30) ** 2))
+            s = 3 if j < 20 else (4 if j == 150 else 1)
+            row.append(f"{h},{s}")
+        f.write(" ".join(row) + "\n")
+
+checks = []
+def ok(name, cond, info=""):
+    checks.append(cond)
+    print(("OK  " if cond else "FAIL"), name, info)
+
+ok("import", terrain.import_terrain_export()["imported"][0]["grid"] == [n, n])
+top = terrain.sample_terrain({"x": c.x, "y": c.y}, mission_id=mid)
+ok("height peak", abs(top["elevation_m"] - 500) < 1, top)
+west = {"x": c.x, "y": y0 + 500}
+ok("water west", terrain.is_water(west, mission_id=mid)["is_water"])
+ok("profile", terrain.terrain_profile(mid, {"x": c.x, "y": y0 + 3000}, {"x": c.x, "y": y0 + 17000})["max_m"] > 450)
+los = terrain.check_los(mid, {"x": c.x, "y": y0 + 3000}, {"x": c.x, "y": y0 + 17000})
+ok("los blocked by hill", not los["visible"], los["blocked_at"])
+los2 = terrain.check_los(mid, {"x": c.x, "y": y0 + 3000}, {"x": c.x, "y": y0 + 17000}, b_altitude_msl_m=3000)
+ok("los to aircraft", los2["visible"])
+low = terrain.viewshed(mid, {"x": c.x, "y": c.y}, radius_m=9000, observer_agl_m=5)
+high = terrain.viewshed(mid, {"x": c.x, "y": c.y}, radius_m=9000, observer_agl_m=300)
+ok("viewshed: higher mast sees farther", high["mean_visible_m"] > low["mean_visible_m"],
+   (low["mean_visible_m"], high["mean_visible_m"]))
+ok("road", terrain.find_road_near(mid, {"x": c.x, "y": y0 + 14500})["found"])
+ok("land near water", terrain.find_land_near(mid, west)["found"])
+ok("clear spot", terrain.find_clear_spot(mid, {"x": c.x + 8000, "y": c.y})["found"])
+ok("stats", terrain.terrain_stats(mid, {"x": c.x, "y": c.y}, 1000)["elevation"]["max"] > 490)
+ok("tiles", len(terrain.list_terrain_tiles()) == 1)
+print(f"{sum(checks)}/{len(checks)} ok")
+sys.exit(0 if all(checks) else 1)

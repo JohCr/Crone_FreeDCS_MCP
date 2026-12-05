@@ -89,7 +89,7 @@ def get_unit(mission_id: str, unit_name: str) -> dict[str, Any]:
     if cat in ("plane", "helicopter"):
         d["fuel"] = u.fuel
         d["chaff"], d["flare"], d["gun"] = u.chaff, u.flare, u.gun
-        d["properties"] = jsonable(u.properties)
+        d["properties"] = jsonable(getattr(u, "addpropaircraft", None))
         d["radio"] = jsonable(getattr(u, "radio", None))
         d["payload"] = jsonable(u.pylons)
     return d

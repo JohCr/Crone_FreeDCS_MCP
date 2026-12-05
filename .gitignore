@@ -42,3 +42,6 @@ desktop.ini
 
 # Lokale Notizen
 NOTES.md
+
+# Testausgaben
+tests/out/

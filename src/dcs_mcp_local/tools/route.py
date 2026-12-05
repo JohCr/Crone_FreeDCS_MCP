@@ -140,7 +140,9 @@ _WP_TYPES = {
     "on_road": ("Turning Point", PointAction.OnRoad),
     "cone": ("Turning Point", PointAction.Cone),
     "diamond": ("Turning Point", PointAction.Diamond),
-    "rank": ("Turning Point", PointAction.Rank),
+    "line_abreast": ("Turning Point", PointAction.LineAbreast),
+    "on_railroads": ("Turning Point", PointAction.OnRailroads),
+    "land_refuel_rearm": ("LandingReFuAr", PointAction.LandingReFuAr),
     "vee": ("Turning Point", PointAction.Vee),
     "echelon_left": ("Turning Point", PointAction.EchelonLeft),
     "echelon_right": ("Turning Point", PointAction.EchelonRight),
@@ -184,7 +186,7 @@ def add_waypoint(mission_id: str, group_name: str, position: dict | None = None,
                  alt_type: str | None = None, airfield: str | None = None) -> list[dict[str, Any]]:
     """Wegpunkt anhängen (oder an index einfügen).
 
-    waypoint_type: turning_point, fly_over, land (mit airfield), off_road, on_road, cone, diamond, rank,
+    waypoint_type: turning_point, fly_over, land (mit airfield), off_road, on_road, cone, diamond, line_abreast,
     vee, echelon_left, echelon_right. alt_type: BARO oder RADIO. Ohne Höhe/Tempo: Werte des Vorgängers.
     """
     m = touch(mission_id)

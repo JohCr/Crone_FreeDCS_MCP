@@ -41,8 +41,10 @@ def _resolve_weapon(t, pylon: int, weapon: str) -> dict:
         if weapon in (w["clsid"], w["name"]) or weapon.lower() == str(w["name"]).lower():
             return {"clsid": w["clsid"], "name": w["name"]}
     hits = [w["name"] for w in allowed if weapon.lower() in str(w["name"]).lower()]
-    if len(hits) == 1:
-        w = next(w for w in allowed if w["name"] == hits[0])
+    starts = sorted((h for h in hits if str(h).lower().startswith(weapon.lower())), key=len)
+    pick = hits[0] if len(hits) == 1 else (starts[0] if starts else None)
+    if pick is not None:
+        w = next(w for w in allowed if w["name"] == pick)
         return {"clsid": w["clsid"], "name": w["name"]}
     raise ValueError(f"Waffe '{weapon}' passt nicht an Pylon {pylon} von {t.id}. Ähnlich: {hits[:10]} "
                      f"(list_weapons).")
@@ -127,7 +129,8 @@ def apply_loadout_from_library(mission_id: str, group_name: str, loadout_name: s
             names = list((u.unit_type.payloads or {}).keys())[:30]
             raise ValueError(f"Loadout '{loadout_name}' gibt es für {u.type} nicht. Vorhanden: {names}")
         u.reset_loadout()
-        u.load_loadout(loadout_name)
+        for entry in u.unit_type.loadout_by_name(loadout_name):
+            u.load_pylon(entry)
     return _payload_out(us)
 
 

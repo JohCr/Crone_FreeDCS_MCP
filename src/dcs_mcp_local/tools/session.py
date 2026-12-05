@@ -95,6 +95,7 @@ def save_miz(mission_id: str, path: str | None = None) -> dict[str, Any]:
                 if name == "mission":
                     trimmed = {k: v for k, v in orig.items() if k not in _NO_RESTORE}
                     rep = restore_missing(trimmed, new_tables[name], "mission")
+                    rep += _restore_triggers(orig, new_tables[name])
                 else:
                     rep = restore_missing(orig, new_tables[name], name)
                 if rep:
@@ -110,6 +111,35 @@ def save_miz(mission_id: str, path: str | None = None) -> dict[str, Any]:
     s.original = read_miz_tables(target)
     return {"saved": target, "preserved_count": len(preserved), "preserved": preserved[:50],
             "files_carried_over": files_kept}
+
+
+def _trig_sig(rule: dict) -> tuple:
+    acts = rule.get("actions") or {}
+    conds = rule.get("rules") or {}
+    return (rule.get("comment"), rule.get("predicate"),
+            tuple(a.get("predicate") for _, a in sorted(acts.items())),
+            tuple(c.get("predicate") for _, c in sorted(conds.items())))
+
+
+def _restore_triggers(orig: dict, new: dict) -> list[str]:
+    """Trigger-Regeln, die seit dem Öffnen gleich geblieben sind, bekommen verlorene Schlüssel zurück
+    (z. B. start_delay); geänderte Regeln bleiben, wie sie sind. Von 'trig' nur fehlende Top-Level-Schlüssel."""
+    rep: list[str] = []
+    o_rules, n_rules = orig.get("trigrules") or {}, new.get("trigrules") or {}
+    pool = {}
+    for k, r in o_rules.items():
+        pool.setdefault(_trig_sig(r), []).append(r)
+    for k, r in n_rules.items():
+        cands = pool.get(_trig_sig(r))
+        if cands:
+            rep += restore_missing(cands.pop(0), r, f"mission.trigrules[{k}]")
+    o_trig, n_trig = orig.get("trig") or {}, new.get("trig")
+    if isinstance(n_trig, dict):
+        for k, v in o_trig.items():
+            if k not in n_trig:
+                n_trig[k] = v
+                rep.append(f"mission.trig.{k}")
+    return rep
 
 
 def _merge_files(s, tmp: str) -> list[str]:
