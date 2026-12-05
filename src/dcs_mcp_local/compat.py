@@ -1,0 +1,269 @@
+"""Compatibility with missions newer than pydcs 1.0.0: unknown trigger predicates and country ids.
+
+pydcs looks trigger actions and conditions up in `dcs.action.actions_map` / `dcs.condition.condition_map`
+and countries in `dcs.countries.country_dict`; an entry it does not know makes the whole mission
+unloadable. Here unknown predicates load as pass-through objects that keep every parameter verbatim and
+write the same Lua call into `trig` that the Mission Editor wrote, and unknown country ids get a minimal
+`Country` subclass.
+"""
+
+from __future__ import annotations
+
+import copy
+import re
+from typing import Any
+
+import dcs
+from dcs import action, condition, countries
+from dcs.country import Country
+from dcs.lua.serialize import dumps
+
+# Temp-copy-only key: normalized_copy stores the original Lua call of an unknown predicate here.
+CALL_KEY = "__dcs_mcp_call"
+
+# Parameter order of the Mission Editor (MissionEditor/modules/me_trigrules.lua), used only when the
+# original call is not available (e.g. the trig table is missing).
+_PARAM_ORDER = {
+    "a_user_draw_show": ("coalitionlist", "rolelist"),
+    "a_user_draw_hide": ("coalitionlist", "rolelist"),
+    "a_effect_smoke_stop": ("name",),
+    "a_shelling_zone": ("zone", "TNT", "shells_count"),
+    "a_unit_set_life_percentage": ("unit", "life_percents"),
+    "a_out_picture_stop": (),
+    "c_group_member_fuel_less": ("group", "fuel_percent", "members_number"),
+    "c_unit_hit": ("unit", "numhits"),
+}
+# Keys the ME stores on every action/condition without passing them to the call
+_NOT_PARAMS = {"predicate", "ai_task", "meters", "zone", "coalitionlist", "unitType", "KeyDict_text",
+               "KeyDict_radiotext", CALL_KEY}
+
+KNOWN_ACTIONS = frozenset(action.actions_map)
+KNOWN_CONDITIONS = frozenset(condition.condition_map)
+
+
+def _fallback_call(data: dict) -> str:
+    pred = data.get("predicate", "")
+    keys = _PARAM_ORDER.get(pred)
+    if keys is None:
+        keys = tuple(k for k in data if k not in _NOT_PARAMS)
+    return f"{pred}(" + ", ".join(dumps(data[k]) for k in keys if k in data) + ")"
+
+
+class PassThroughAction(action.Action):
+    """A trigger action pydcs does not know. Keeps the parameters and the original Lua call."""
+
+    def __init__(self, predicate: str, data: dict | None = None, call: str | None = None) -> None:
+        super().__init__(predicate)
+        self.data = dict(data or {"predicate": predicate})
+        self.call = call
+        self.params = [v for k, v in self.data.items() if k not in _NOT_PARAMS]
+
+    @classmethod
+    def create_from_dict(cls, d, mission):
+        data = dict(d)
+        call = data.pop(CALL_KEY, None)
+        return cls(data["predicate"], data, call)
+
+    def dict(self) -> dict:
+        return copy.deepcopy(self.data)
+
+    def __repr__(self) -> str:
+        return self.call or _fallback_call(self.data)
+
+
+class PassThroughCondition(condition.Condition):
+    """A trigger condition pydcs does not know. Keeps the parameters and the original Lua call."""
+
+    def __init__(self, predicate: str, data: dict | None = None, call: str | None = None) -> None:
+        super().__init__(predicate)
+        self.data = dict(data or {"predicate": predicate})
+        self.call = call
+        self.params = [v for k, v in self.data.items() if k not in _NOT_PARAMS]
+
+    @classmethod
+    def create_from_dict(cls, d, mission):
+        data = dict(d)
+        call = data.pop(CALL_KEY, None)
+        return cls(data["predicate"], data, call)
+
+    def dict(self) -> dict:
+        return copy.deepcopy(self.data)
+
+    def __repr__(self) -> str:
+        return self.call or _fallback_call(self.data)
+
+
+class _PassThroughMap(dict):
+    """actions_map / condition_map that answers unknown predicates with a pass-through class.
+    Iteration and .get() are unchanged, so tools listing the known predicates see only real ones."""
+
+    def __init__(self, base: dict, fallback: type) -> None:
+        super().__init__(base)
+        self._fallback = fallback
+
+    def __missing__(self, key):
+        if isinstance(key, str) and key:
+            return self._fallback
+        raise KeyError(key)
+
+
+def install() -> None:
+    if not isinstance(action.actions_map, _PassThroughMap):
+        action.actions_map = _PassThroughMap(action.actions_map, PassThroughAction)
+    if not isinstance(condition.condition_map, _PassThroughMap):
+        condition.condition_map = _PassThroughMap(condition.condition_map, PassThroughCondition)
+
+
+# --------------------------------------------------------------------------- #
+# Original Lua calls from the trig table
+# --------------------------------------------------------------------------- #
+def find_calls(code: str, name: str) -> list[str]:
+    """All calls `name(...)` in a Lua snippet, in order, skipping string contents."""
+    out: list[str] = []
+    i, n = 0, len(code)
+    quote = None
+    while i < n:
+        ch = code[i]
+        if quote:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in "\"'":
+            quote = ch
+            i += 1
+            continue
+        if code.startswith(name, i) and (i == 0 or not (code[i - 1].isalnum() or code[i - 1] in "_.:")):
+            j = i + len(name)
+            while j < n and code[j] in " \t":
+                j += 1
+            if j < n and code[j] == "(":
+                end = _close_paren(code, j)
+                if end is not None:
+                    out.append(code[i:end + 1])
+                    i = end + 1
+                    continue
+        i += 1
+    return out
+
+
+def _close_paren(code: str, start: int) -> int | None:
+    depth, quote, i = 0, None, start
+    while i < len(code):
+        ch = code[i]
+        if quote:
+            if ch == "\\":
+                i += 2
+                continue
+            if ch == quote:
+                quote = None
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
+def annotate_unknown_predicates(mission: dict) -> list[str]:
+    """Store the ME's original Lua call next to every unknown trigger predicate (temp copy only), so the
+    pass-through objects write `trig` exactly as it was. Returns the unknown predicate names."""
+    trig = mission.get("trig") if isinstance(mission.get("trig"), dict) else {}
+    found: set[str] = set()
+    for idx, rule in (mission.get("trigrules") or {}).items():
+        if not isinstance(rule, dict):
+            continue
+        for part, known, trig_key in (("actions", KNOWN_ACTIONS, "actions"),
+                                      ("rules", KNOWN_CONDITIONS, "conditions")):
+            code = (trig.get(trig_key) or {}).get(idx)
+            seen: dict[str, int] = {}
+            for item in (rule.get(part) or {}).values():
+                pred = item.get("predicate") if isinstance(item, dict) else None
+                if not pred or pred in known:
+                    continue
+                found.add(pred)
+                n = seen[pred] = seen.get(pred, -1) + 1
+                calls = find_calls(code, pred) if isinstance(code, str) else []
+                if n < len(calls):
+                    item[CALL_KEY] = calls[n]
+    for side in (mission.get("goals") or {}).values() if isinstance(mission.get("goals"), dict) else []:
+        for goal in (side or {}).values() if isinstance(side, dict) else []:
+            for item in ((goal or {}).get("rules") or {}).values() if isinstance(goal, dict) else []:
+                if isinstance(item, dict) and item.get("predicate") not in KNOWN_CONDITIONS:
+                    found.add(item.get("predicate"))
+    return sorted(p for p in found if p)
+
+
+# --------------------------------------------------------------------------- #
+# Countries
+# --------------------------------------------------------------------------- #
+def _country_class(cid: int, name: str, short: str) -> type[Country]:
+    def __init__(self):  # noqa: N807
+        Country.__init__(self, cid, name, short)
+
+    cls = type(re.sub(r"\W", "", name) or f"Country{cid}", (Country,),
+               {"id": cid, "name": name, "shortname": short, "__init__": __init__,
+                "callsign": {}, "planes": [], "helicopters": []})
+    return cls
+
+
+def register_unknown_countries(mission: dict) -> list[dict[str, Any]]:
+    """Give every country id pydcs 1.0.0 does not know a minimal Country class, named like in the
+    mission where it has a country table there. Returns the registered ones."""
+    ids: dict[int, str | None] = {}
+    for side in (mission.get("coalitions") or {}).values() if isinstance(mission.get("coalitions"), dict) else []:
+        for cid in (side or {}).values() if isinstance(side, dict) else []:
+            if isinstance(cid, int):
+                ids.setdefault(cid, None)
+    for side in (mission.get("coalition") or {}).values() if isinstance(mission.get("coalition"), dict) else []:
+        for ctry in ((side or {}).get("country") or {}).values() if isinstance(side, dict) else []:
+            if isinstance(ctry, dict) and isinstance(ctry.get("id"), int):
+                ids[ctry["id"]] = ctry.get("name") or ids.get(ctry["id"])
+    added = []
+    for cid, name in sorted(ids.items()):
+        if cid in countries.country_dict:
+            continue
+        name = name or f"Country {cid}"
+        if name in countries.countries_by_name:
+            name = f"{name} ({cid})"
+        short = f"C{cid}"
+        cls = _country_class(cid, name, short)
+        countries.country_dict[cid] = cls
+        countries.countries_by_name[name] = cls
+        countries.countries_by_short_name.setdefault(short, cls)
+        added.append({"id": cid, "name": name})
+    return added
+
+
+# --------------------------------------------------------------------------- #
+# Theatres
+# --------------------------------------------------------------------------- #
+def check_theatre(mission: dict) -> None:
+    theatre = mission.get("theatre")
+    # theatre names pydcs 1.0.0's Mission.load_dict accepts
+    known = {"Caucasus", "Nevada", "Normandy", "PersianGulf", "TheChannel", "Syria", "MarianaIslands",
+              "Falklands", "SinaiMap", "GermanyCW", "Kola", "Afghanistan"}
+    if isinstance(theatre, str) and theatre not in known:
+        raise ValueError(
+            f"This mission is on the map '{theatre}', which pydcs {getattr(dcs, '__version__', '1.0.0')} "
+            f"does not support (no terrain, projection or airfield data), so it cannot be opened. "
+            f"Supported maps: {sorted(k for k in known if k)}.")
+
+
+def _terrains() -> list[Any]:
+    out = []
+    for name in dir(dcs.terrain):
+        obj = getattr(dcs.terrain, name)
+        if isinstance(obj, type) and issubclass(obj, dcs.terrain.Terrain) and obj is not dcs.terrain.Terrain:
+            try:
+                out.append(obj())
+            except Exception:  # noqa: BLE001
+                pass
+    return out

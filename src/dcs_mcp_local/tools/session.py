@@ -8,7 +8,7 @@ from typing import Any
 
 import dcs
 
-from .. import mods, paths
+from .. import compat, mods, paths
 from ..core import (SESSIONS, mcp, new_session, normalized_copy, read_miz_tables, restore_missing, rewrite_miz_table,
                     session, terrain_class, terrain_classes)
 from .read import summarize_mission
@@ -57,6 +57,9 @@ def open_miz(path: str) -> dict[str, Any]:
     """
     p = _resolve_path(path, must_exist=True)
     original = read_miz_tables(p)
+    compat.install()
+    compat.check_theatre(original.get("mission") or {})
+    unknown_countries = compat.register_unknown_countries(original.get("mission") or {})
     # Unit types pydcs does not know (mods without an export): minimal placeholders so nothing is lost.
     placeholders = []
     for tid, (cat, pylons) in mods.unknown_types_in_mission(original.get("mission") or {}).items():
@@ -80,6 +83,8 @@ def open_miz(path: str) -> dict[str, Any]:
                                    "have no weapon/task data. install_mod_export imports the real definitions.")
     if repaired:
         out["repaired_lua_files"] = repaired
+    if unknown_countries:
+        out["unknown_countries"] = unknown_countries
     return {**out, **summarize_mission(mid)}
 
 

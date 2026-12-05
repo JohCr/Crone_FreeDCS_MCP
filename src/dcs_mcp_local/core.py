@@ -529,6 +529,11 @@ def normalized_copy(path: str) -> tuple[str | None, list[str]]:
             if _fill_mission_defaults(mission):
                 changed.add("mission")
                 repaired.append("mission (missing waypoint/unit defaults)")
+            from . import compat
+            unknown_preds = compat.annotate_unknown_predicates(mission)
+            if unknown_preds:
+                changed.add("mission")
+                repaired.append(f"mission (trigger predicates kept verbatim: {', '.join(unknown_preds)})")
             dictionary = values.setdefault(dict_entry, {})
             if not isinstance(dictionary, dict):
                 dictionary = values[dict_entry] = {}
