@@ -1,12 +1,12 @@
 import logging
 import warnings
 
-# pydcs' generierte Waffendaten erzeugen unter Python 3.12+ harmlose SyntaxWarnings.
+# pydcs' generated weapon data triggers harmless SyntaxWarnings on Python 3.12+.
 warnings.filterwarnings("ignore", category=SyntaxWarning, module=r"dcs\..*")
 
 
 class _QuietLiveries(logging.Filter):
-    """pydcs meldet jede kaputte Lackierungsdatei mit vollem Traceback; das verstopft nur das Log."""
+    """pydcs logs every broken livery file with a full traceback; that only clutters the log."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         return "livery" not in str(record.msg).lower()

@@ -1,4 +1,4 @@
-"""Warehouses (Logistik) von Flugplätzen, FARPs und Trägern."""
+"""Warehouses (logistics) of airfields, FARPs and carriers."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from .read import _airport
 
 
 def _target(m, name: str):
-    """('airport', Airport) oder ('unit', unit_id) für FARPs/Schiffe."""
+    """('airport', Airport) or ('unit', unit_id) for FARPs/ships."""
     try:
         return "airport", _airport(m, name)
     except ValueError:
@@ -22,10 +22,10 @@ def _target(m, name: str):
             if str(g.name) == name and g.units:
                 u = g.units[0]
     if u is None:
-        raise ValueError(f"'{name}' ist weder Flugplatz noch FARP/Schiff mit Warehouse.")
+        raise ValueError(f"'{name}' is neither an airfield nor a FARP/ship with a warehouse.")
     m.update_warehouses()
     if int(u.id) not in m.warehouses.warehouses:
-        raise ValueError(f"'{name}' hat kein Warehouse (nur FARPs und Schiffe mit Deck).")
+        raise ValueError(f"'{name}' has no warehouse (only FARPs and ships with a deck).")
     return "unit", int(u.id)
 
 
@@ -62,7 +62,7 @@ def _summary(d: dict) -> dict[str, Any]:
 
 @mcp.tool()
 def list_warehouses(mission_id: str, only_limited: bool = False) -> list[dict[str, Any]]:
-    """Alle Warehouses: Flugplätze und FARPs/Träger."""
+    """All warehouses: airfields and FARPs/carriers."""
     m = mission(mission_id)
     m.update_warehouses()
     out = []
@@ -79,7 +79,7 @@ def list_warehouses(mission_id: str, only_limited: bool = False) -> list[dict[st
 
 @mcp.tool()
 def get_warehouse(mission_id: str, name: str, raw: bool = False) -> dict[str, Any]:
-    """Warehouse eines Flugplatzes oder FARP/Schiffs (Name der Einheit/Gruppe). raw=True liefert die Lua-Tabelle."""
+    """Warehouse of an airfield or FARP/ship (name of the unit/group). raw=True returns the Lua table."""
     m = mission(mission_id)
     kind, ref = _target(m, name)
     d = _get(m, kind, ref)
@@ -96,7 +96,7 @@ def set_warehouse_properties(mission_id: str, name: str, unlimited_munitions: bo
                              periodicity_min: int | None = None, speed: float | None = None,
                              operating_level_air: int | None = None, operating_level_fuel: int | None = None,
                              operating_level_equipment: int | None = None) -> dict[str, Any]:
-    """Warehouse-Grundeinstellungen: unbegrenzt ja/nein, Treibstoff (Tonnen), Dynamic Spawn, Nachschub-Takt."""
+    """Basic warehouse settings: unlimited yes/no, fuel (tons), dynamic spawn, resupply interval."""
     m = touch(mission_id)
     kind, ref = _target(m, name)
     d = _get(m, kind, ref)
@@ -119,11 +119,11 @@ def set_warehouse_properties(mission_id: str, name: str, unlimited_munitions: bo
 @mcp.tool()
 def set_warehouse_inventory(mission_id: str, name: str, aircraft: dict[str, int] | None = None,
                             weapons: dict[str, int] | None = None) -> dict[str, Any]:
-    """Bestände setzen: aircraft {"F-16C_50": 4}, weapons {"<CLSID oder wsType-Schlüssel>": 20}.
+    """Set stock: aircraft {"F-16C_50": 4}, weapons {"<CLSID or wsType key>": 20}.
 
-    DCS braucht für jeden Eintrag einen wsType. Bestehende Einträge (z. B. aus einer im Editor gespeicherten
-    Mission) werden aktualisiert; neue Typen ohne bekannten wsType werden abgelehnt und gemeldet.
-    Bestände wirken nur, wenn 'unbegrenzt' für die Kategorie aus ist.
+    DCS needs a wsType for every entry. Existing entries (e.g. from a mission saved in the editor)
+    are updated; new types without a known wsType are rejected and reported.
+    Stock only takes effect when 'unlimited' is off for that category.
     """
     m = touch(mission_id)
     kind, ref = _target(m, name)
@@ -152,7 +152,7 @@ def set_warehouse_inventory(mission_id: str, name: str, aircraft: dict[str, int]
 
 @mcp.tool()
 def add_warehouse_supplier(mission_id: str, name: str, supplier: str) -> dict[str, Any]:
-    """Nachschubquelle für ein Warehouse eintragen (Flugplatz oder FARP/Schiff)."""
+    """Add a resupply source for a warehouse (airfield or FARP/ship)."""
     m = touch(mission_id)
     kind, ref = _target(m, name)
     skind, sref = _target(m, supplier)
@@ -167,7 +167,7 @@ def add_warehouse_supplier(mission_id: str, name: str, supplier: str) -> dict[st
 
 @mcp.tool()
 def remove_warehouse_supplier(mission_id: str, name: str, supplier: str) -> dict[str, Any]:
-    """Nachschubquelle entfernen."""
+    """Remove a resupply source."""
     m = touch(mission_id)
     kind, ref = _target(m, name)
     skind, sref = _target(m, supplier)

@@ -1,4 +1,4 @@
-"""Wo liegen DCS, Saved Games und unsere eigenen Daten?"""
+"""Where are DCS, Saved Games and our own data?"""
 
 from __future__ import annotations
 
@@ -49,13 +49,13 @@ def install_dir() -> Path | None:
 def require_install() -> Path:
     p = install_dir()
     if p is None:
-        raise ValueError("Keine DCS-Installation gefunden. set_dcs_install_path setzt den Pfad.")
+        raise ValueError("No DCS installation found. set_dcs_install_path sets the path.")
     return p
 
 
 def store_install(path: str) -> None:
     if not _is_install(Path(path)):
-        raise ValueError(f"'{path}' sieht nicht wie eine DCS-Installation aus (kein bin-Ordner).")
+        raise ValueError(f"'{path}' does not look like a DCS installation (no bin folder).")
     data_dir()
     _STORED.write_text(path, encoding="utf-8")
 

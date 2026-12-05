@@ -1,4 +1,4 @@
-"""Version, DCS-Installation, Mod-Export, Checkliste, Diagnose-Mission."""
+"""Version, DCS installation, mod export, checklist, diagnostic mission."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from ..core import VERSION, find_group, iter_groups, mcp, new_session, session
 
 @mcp.tool()
 def get_server_version() -> dict[str, Any]:
-    """Version dieses Servers, Code-Fingerabdruck (Hash der Quelltexte), DCS- und pydcs-Version."""
+    """Version of this server, code fingerprint (hash of the sources), DCS and pydcs version."""
     src = Path(__file__).resolve().parents[1]
     h = hashlib.sha256()
     for f in sorted(src.rglob("*.py")):
@@ -39,7 +39,7 @@ def _dist_version(name: str) -> str | None:
 _CAPS = [
     ("me_templates", ("MissionEditor", "data", "scripts", "templates.lua"), "list_templates, create_*_site"),
     ("weather_presets", ("MissionEditor", "data", "scripts", "weather"), "set_weather(preset)"),
-    ("default_coalitions", ("MissionEditor", "data", "scripts", "default_coalitions.lua"), "Koalitions-Standard"),
+    ("default_coalitions", ("MissionEditor", "data", "scripts", "default_coalitions.lua"), "default coalitions"),
     ("payloads", ("MissionEditor", "data", "scripts", "UnitPayloads"), "list_role_loadouts"),
     ("terrain_radio_data", ("Mods", "terrains"), "list_tacan_beacons, ATC"),
     ("liveries", ("Bazar", "Liveries"), "list_liveries"),
@@ -48,7 +48,7 @@ _CAPS = [
 
 @mcp.tool()
 def dcs_install_report() -> dict[str, Any]:
-    """Welche DCS-Installation genutzt wird, welche Datenquellen da sind, Mods, Geländekacheln."""
+    """Which DCS installation is used, which data sources exist, mods, terrain tiles."""
     from .terrain import list_terrain_tiles
     cands = paths.candidates()
     root = paths.install_dir()
@@ -65,7 +65,7 @@ def dcs_install_report() -> dict[str, Any]:
 
 @mcp.tool()
 def set_dcs_install_path(path: str) -> dict[str, Any]:
-    """DCS-Installationspfad dauerhaft festlegen (hat Vorrang vor der Erkennung)."""
+    """Set the DCS installation path permanently (takes precedence over detection)."""
     paths.store_install(path)
     ed_data.me_templates.cache_clear()
     return dcs_install_report()
@@ -73,14 +73,14 @@ def set_dcs_install_path(path: str) -> dict[str, Any]:
 
 @mcp.tool()
 def forget_dcs_install_path() -> dict[str, Any]:
-    """Gespeicherten Pfad löschen; danach wird wieder automatisch erkannt."""
+    """Delete the stored path; afterwards it is detected automatically again."""
     return {"forgotten": paths.forget_install(), "now": str(paths.install_dir())}
 
 
 # --------------------------------------------------------------------------- #
-# Mod-Export: ein Hook-Skript, das DCS beim nächsten Start ausführt
+# Mod export: a hook script that DCS runs on its next start
 # --------------------------------------------------------------------------- #
-_HOOK = r"""-- dcs-mcp-local: einmaliger Mod-Export. Löscht sich nach dem Lauf selbst.
+_HOOK = r"""-- dcs-mcp-local: one-time mod export. Deletes itself after running.
 local ok, err = pcall(function()
   local lfs = require('lfs')
   local out_dir = lfs.writedir() .. 'dcs-mcp-local'
@@ -154,19 +154,19 @@ def _mod_state() -> dict[str, Any]:
 
 @mcp.tool()
 def install_mod_export() -> dict[str, Any]:
-    """Einmaliges Hook-Skript nach Saved Games\\DCS\\Scripts\\Hooks schreiben. Beim nächsten DCS-Start
-    (Hauptmenü) schreibt es die Mod-Liste und Mod-Typen nach Saved Games\\DCS\\dcs-mcp-local\\mod-export.json
-    und löscht sich. Danach register_mod_types aufrufen."""
+    """Write a one-time hook script to Saved Games\\DCS\\Scripts\\Hooks. On the next DCS start
+    (main menu) it writes the mod list and mod types to Saved Games\\DCS\\dcs-mcp-local\\mod-export.json
+    and deletes itself. Then call register_mod_types."""
     hp = _hook_path()
     hp.parent.mkdir(parents=True, exist_ok=True)
     hp.write_text(_HOOK, encoding="utf-8")
     return {"installed": str(hp), "export": str(_export_path()),
-            "next": "DCS einmal bis zum Hauptmenü starten, dann register_mod_types.", "mods": _mod_state()}
+            "next": "Start DCS once until the main menu, then run register_mod_types.", "mods": _mod_state()}
 
 
 @mcp.tool()
 def remove_mod_export() -> dict[str, Any]:
-    """Hook-Skript und Export wieder entfernen."""
+    """Remove the hook script and the export again."""
     removed = []
     for p in (_hook_path(), _export_path()):
         if p.exists():
@@ -177,10 +177,10 @@ def remove_mod_export() -> dict[str, Any]:
 
 @mcp.tool()
 def register_mod_types() -> dict[str, Any]:
-    """Mod-Typen aus dem Export als platzierbare Typen anmelden (ohne Pylon-/Funkdaten)."""
+    """Register mod types from the export as placeable types (without pylon/radio data)."""
     p = _export_path()
     if not p.exists():
-        raise ValueError("Kein Export vorhanden: erst install_mod_export und DCS starten.")
+        raise ValueError("No export available: run install_mod_export and start DCS first.")
     data = json.loads(p.read_text(encoding="utf-8"))
     from dcs import helicopters, planes, ships, unittype, vehicles
     target = {"plane": (planes.plane_map, unittype.PlaneType), "helicopter": (helicopters.helicopter_map,
@@ -201,35 +201,35 @@ def register_mod_types() -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- #
-# Checkliste und Diagnose
+# Checklist and diagnostics
 # --------------------------------------------------------------------------- #
 _GUIDE = {
-    "purpose": "Checkliste für eine vollständige DCS-Mission. Nichts davon wird erzwungen.",
-    "how_to_use": "Stufen der Reihe nach prüfen. Was der Nutzer nicht festgelegt hat, bleibt Editor-Standard "
-                  "und wird in der Antwort angeboten statt eigenmächtig gesetzt. Vor dem Speichern mission_report.",
+    "purpose": "Checklist for a complete DCS mission. None of it is enforced.",
+    "how_to_use": "Go through the stages in order. Anything the user has not specified stays at the editor default "
+                  "and is offered in the answer instead of being set unasked. Run mission_report before saving.",
     "stages": [
-        {"stage": "Grundlage", "questions": [
-            "Karte?", "Welche Flugzeuge, wie viele, welche Seite?", "Welche Länder auf welcher Seite?",
-            "Ziel der Mission in einem Satz?"]},
-        {"stage": "Pro Flug", "questions": [
-            "Spieler (Client) oder KI? Standard KI.", "Start: Luft, Rampe kalt/heiß, Piste?",
-            "Route wie beschrieben?", "Rolle/Task gesetzt?", "Bewaffnung nur, wenn verlangt (sonst anbieten)?",
-            "Luftbetankung: passt Sonde/Korb vs. Boom zum Tanker?"]},
-        {"stage": "Missionsweit", "questions": [
-            "Wetter/Uhrzeit gewünscht?", "Bedrohungen sinnvoll zu den Routen platziert?",
-            "Ziele/Punkte (Goals) gewünscht?", "Trigger/Meldungen gewünscht?",
-            "Mehrere Tanker/AWACS auf getrennten TACAN-Kanälen und Frequenzen?",
-            "Briefing mit Rufzeichen, Frequenzen, TACAN der Unterstützer?"]},
-        {"stage": "Vor dem Speichern", "questions": [
-            "mission_report gelaufen und gelesen?", "Fehler behoben, Warnungen bewusst entschieden?",
-            "Verweisen Trigger/Goals nur auf existierende Gruppen/Zonen?"]},
+        {"stage": "Basics", "questions": [
+            "Map?", "Which aircraft, how many, which side?", "Which countries on which side?",
+            "Mission objective in one sentence?"]},
+        {"stage": "Per flight", "questions": [
+            "Player (client) or AI? Default AI.", "Start: air, ramp cold/hot, runway?",
+            "Route as described?", "Role/task set?", "Weapons only if requested (otherwise offer them)?",
+            "Air refueling: does probe/drogue vs. boom match the tanker?"]},
+        {"stage": "Mission-wide", "questions": [
+            "Weather/time of day wanted?", "Threats placed sensibly relative to the routes?",
+            "Goals/points wanted?", "Triggers/messages wanted?",
+            "Multiple tankers/AWACS on separate TACAN channels and frequencies?",
+            "Briefing with callsigns, frequencies, TACAN of the support assets?"]},
+        {"stage": "Before saving", "questions": [
+            "mission_report run and read?", "Errors fixed, warnings consciously decided?",
+            "Do triggers/goals only reference existing groups/zones?"]},
     ],
 }
 
 
 @mcp.tool()
 def mission_authoring_guide() -> dict[str, Any]:
-    """Checkliste zum Bau einer Mission (beratend)."""
+    """Checklist for building a mission (advisory)."""
     return _GUIDE
 
 
@@ -237,8 +237,8 @@ def mission_authoring_guide() -> dict[str, Any]:
 def build_diagnostic_miz(mission_id: str, keep_groups: list[str] | None = None,
                          drop_groups: list[str] | None = None, strip_triggers: bool = False,
                          path: str | None = None) -> dict[str, Any]:
-    """Kopie der Mission zur Fehlersuche: nur keep_groups behalten oder drop_groups entfernen, optional ohne
-    Trigger. So lässt sich eingrenzen, welche Gruppe DCS beim Laden stört. Öffnet die Kopie als neue Session."""
+    """Copy of the mission for troubleshooting: keep only keep_groups or remove drop_groups, optionally without
+    triggers. This narrows down which group breaks loading in DCS. Opens the copy as a new session."""
     import copy
 
     import dcs as _dcs

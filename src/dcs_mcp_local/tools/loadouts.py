@@ -1,4 +1,4 @@
-"""Bewaffnung und Funk von Flugzeugen."""
+"""Aircraft weapons and radios."""
 
 from __future__ import annotations
 
@@ -46,13 +46,13 @@ def _resolve_weapon(t, pylon: int, weapon: str) -> dict:
     if pick is not None:
         w = next(w for w in allowed if w["name"] == pick)
         return {"clsid": w["clsid"], "name": w["name"]}
-    raise ValueError(f"Waffe '{weapon}' passt nicht an Pylon {pylon} von {t.id}. Ähnlich: {hits[:10]} "
+    raise ValueError(f"Weapon '{weapon}' does not fit pylon {pylon} of {t.id}. Similar: {hits[:10]} "
                      f"(list_weapons).")
 
 
 @mcp.tool()
 def list_weapons(aircraft_type: str, pylon: int | None = None, contains: str | None = None) -> dict[str, Any]:
-    """Waffen je Pylon für einen Flugzeugtyp (CLSID und Name)."""
+    """Weapons per pylon for an aircraft type (CLSID and name)."""
     t = _flying(aircraft_type)
     out = {}
     for num, cls in _pylon_classes(t).items():
@@ -67,7 +67,7 @@ def list_weapons(aircraft_type: str, pylon: int | None = None, contains: str | N
 
 @mcp.tool()
 def list_weapon_settings(aircraft_type: str, weapon: str | None = None) -> list[dict[str, Any]]:
-    """Waffen-Einstellungen (Zünder, Laser-Code ...), wie sie in den Standard-Loadouts dieses Typs vorkommen."""
+    """Weapon settings (fuzes, laser code ...) as they appear in this type's default loadouts."""
     t = _flying(aircraft_type)
     t.load_payloads()
     seen: dict[str, dict] = {}
@@ -84,7 +84,7 @@ def list_weapon_settings(aircraft_type: str, weapon: str | None = None) -> list[
 
 @mcp.tool()
 def list_role_loadouts(aircraft_type: str, role: str | None = None) -> list[dict[str, Any]]:
-    """Gespeicherte Loadouts aus der Payload-Bibliothek (DCS + Saved Games), optional nach Rolle (CAP, CAS, SEAD ...)."""
+    """Saved loadouts from the payload library (DCS + Saved Games), optionally filtered by role (CAP, CAS, SEAD ...)."""
     t = _flying(aircraft_type)
     t.load_payloads()
     tid = main_task(role).id if role else None
@@ -104,10 +104,10 @@ def list_role_loadouts(aircraft_type: str, role: str | None = None) -> list[dict
 def _units(m, group_name: str, unit_name: str | None):
     _s, _c, cat, g = find_group(m, group_name)
     if cat not in ("plane", "helicopter"):
-        raise ValueError("Bewaffnung gibt es nur für Flugzeuge/Hubschrauber.")
+        raise ValueError("Weapons only exist for planes/helicopters.")
     us = [u for u in g.units if unit_name is None or str(u.name) == unit_name]
     if not us:
-        raise ValueError(f"Einheit '{unit_name}' nicht in {group_name}.")
+        raise ValueError(f"Unit '{unit_name}' is not in {group_name}.")
     return g, us
 
 
@@ -120,14 +120,14 @@ def _payload_out(us) -> list[dict]:
 @mcp.tool()
 def apply_loadout_from_library(mission_id: str, group_name: str, loadout_name: str,
                                unit_name: str | None = None) -> list[dict]:
-    """Benanntes Loadout (list_role_loadouts) auf alle Einheiten der Gruppe oder eine Einheit laden."""
+    """Load a named loadout (list_role_loadouts) onto all units of the group or onto one unit."""
     m = touch(mission_id)
     _g, us = _units(m, group_name, unit_name)
     for u in us:
         u.unit_type.load_payloads()
         if u.unit_type.loadout_by_name(loadout_name) is None:
             names = list((u.unit_type.payloads or {}).keys())[:30]
-            raise ValueError(f"Loadout '{loadout_name}' gibt es für {u.type} nicht. Vorhanden: {names}")
+            raise ValueError(f"Loadout '{loadout_name}' does not exist for {u.type}. Available: {names}")
         u.reset_loadout()
         for entry in u.unit_type.loadout_by_name(loadout_name):
             u.load_pylon(entry)
@@ -138,9 +138,9 @@ def apply_loadout_from_library(mission_id: str, group_name: str, loadout_name: s
 def set_payload(mission_id: str, group_name: str, pylons: dict[str, str], unit_name: str | None = None,
                 fuel_percent: float | None = None, chaff: int | None = None, flare: int | None = None,
                 gun_percent: int | None = None) -> list[dict]:
-    """Einzelne Pylone belegen: pylons = {"1": "AIM-9M", "5": "<CLSID>"}; übrige Pylone bleiben.
+    """Set individual pylons: pylons = {"1": "AIM-9M", "5": "<CLSID>"}; other pylons stay as they are.
 
-    Waffenname oder CLSID; list_weapons zeigt, was an welchen Pylon passt.
+    Weapon name or CLSID; list_weapons shows what fits on which pylon.
     """
     m = touch(mission_id)
     _g, us = _units(m, group_name, unit_name)
@@ -162,7 +162,7 @@ def set_payload(mission_id: str, group_name: str, pylons: dict[str, str], unit_n
 
 @mcp.tool()
 def clear_payload(mission_id: str, group_name: str, unit_name: str | None = None) -> list[dict]:
-    """Alle Pylone leeren."""
+    """Empty all pylons."""
     m = touch(mission_id)
     _g, us = _units(m, group_name, unit_name)
     for u in us:
@@ -173,7 +173,7 @@ def clear_payload(mission_id: str, group_name: str, unit_name: str | None = None
 @mcp.tool()
 def replace_payload(mission_id: str, group_name: str, replace: str, with_weapon: str,
                     unit_name: str | None = None) -> list[dict]:
-    """Eine Waffe überall durch eine andere ersetzen (z. B. 'AIM-9M' -> 'AIM-9X')."""
+    """Replace one weapon with another everywhere (e.g. 'AIM-9M' -> 'AIM-9X')."""
     m = touch(mission_id)
     _g, us = _units(m, group_name, unit_name)
     changed = 0
@@ -184,16 +184,16 @@ def replace_payload(mission_id: str, group_name: str, replace: str, with_weapon:
                 u.pylons[n] = {"CLSID": _resolve_weapon(u.unit_type, n, with_weapon)["clsid"]}
                 changed += 1
     if not changed:
-        raise ValueError(f"'{replace}' ist an keinem Pylon geladen.")
+        raise ValueError(f"'{replace}' is not loaded on any pylon.")
     return _payload_out(us)
 
 
 # --------------------------------------------------------------------------- #
-# Funk
+# Radio
 # --------------------------------------------------------------------------- #
 @mcp.tool()
 def list_radios(mission_id: str, group_name: str) -> list[dict[str, Any]]:
-    """Funkgeräte und Preset-Kanäle der ersten Einheit (für Client-Flugzeuge mit einstellbaren Presets)."""
+    """Radios and preset channels of the first unit (for client aircraft with settable presets)."""
     m = mission(mission_id)
     _g, us = _units(m, group_name, None)
     u = us[0]
@@ -207,7 +207,7 @@ def list_radios(mission_id: str, group_name: str) -> list[dict[str, Any]]:
 
 @mcp.tool()
 def num_radio_channels(aircraft_type: str) -> dict[str, int]:
-    """Anzahl Preset-Kanäle je Funkgerät eines Typs."""
+    """Number of preset channels per radio of a type."""
     t = _flying(aircraft_type)
     pr = getattr(t, "panel_radio", None) or {}
     return {str(k): len(v.get("channels", {})) for k, v in pr.items()}
@@ -216,7 +216,7 @@ def num_radio_channels(aircraft_type: str) -> dict[str, int]:
 @mcp.tool()
 def set_radio_channel_preset(mission_id: str, group_name: str, radio: int, channel: int, frequency_mhz: float,
                              unit_name: str | None = None) -> list[dict]:
-    """Einen Preset-Kanal setzen (alle Einheiten der Gruppe oder eine)."""
+    """Set one preset channel (all units of the group or one unit)."""
     m = touch(mission_id)
     _g, us = _units(m, group_name, unit_name)
     for u in us:
@@ -229,7 +229,7 @@ def set_radio_channel_preset(mission_id: str, group_name: str, radio: int, chann
 @mcp.tool()
 def set_radio_presets(mission_id: str, group_name: str, presets: dict[str, dict[str, float]],
                       unit_name: str | None = None) -> list[dict]:
-    """Mehrere Presets auf einmal: {"1": {"1": 251.0, "2": 252.0}, "2": {"1": 124.0}} (Funkgerät -> Kanal -> MHz)."""
+    """Several presets at once: {"1": {"1": 251.0, "2": 252.0}, "2": {"1": 124.0}} (radio -> channel -> MHz)."""
     m = touch(mission_id)
     _g, us = _units(m, group_name, unit_name)
     for u in us:
@@ -243,7 +243,7 @@ def set_radio_presets(mission_id: str, group_name: str, presets: dict[str, dict[
 
 @mcp.tool()
 def reset_radio_presets(mission_id: str, group_name: str) -> list[dict]:
-    """Presets auf die Werkseinstellung des Typs zurücksetzen."""
+    """Reset presets to the type's factory defaults."""
     m = touch(mission_id)
     _g, us = _units(m, group_name, None)
     for u in us:
@@ -254,7 +254,7 @@ def reset_radio_presets(mission_id: str, group_name: str) -> list[dict]:
 
 @mcp.tool()
 def set_default_preset_channel(mission_id: str, group_name: str, frequency_mhz: float) -> dict[str, Any]:
-    """Frequenz, auf der das Cockpit beim Start steht (DCS legt sie auf den ersten passenden Kanal)."""
+    """Frequency the cockpit is tuned to at start (DCS puts it on the first matching channel)."""
     m = touch(mission_id)
     _g, us = _units(m, group_name, None)
     for u in us:
@@ -265,7 +265,7 @@ def set_default_preset_channel(mission_id: str, group_name: str, frequency_mhz: 
 @mcp.tool()
 def set_intra_flight_frequency(mission_id: str, group_name: str, frequency_mhz: float,
                                modulation: str = "AM") -> dict[str, Any]:
-    """Gruppenfrequenz (Flight-Frequenz der KI / Funk der Gruppe)."""
+    """Group frequency (AI flight frequency / group radio)."""
     m = touch(mission_id)
     g, _us = _units(m, group_name, None)
     g.set_frequency(frequency_mhz)

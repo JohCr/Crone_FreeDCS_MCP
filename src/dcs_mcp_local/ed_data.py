@@ -1,6 +1,6 @@
-"""ED-Daten aus der lokalen DCS-Installation lesen (Lua-Dateien in einer eingebetteten Lua-Sandbox).
+"""Read ED data from the local DCS installation (Lua files in an embedded Lua sandbox).
 
-Liest nur Dateien deiner eigenen Installation; nichts davon wird mit dem Projekt verteilt.
+Only reads files from your own installation; none of it is distributed with the project.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ def _lua():
     try:
         from lupa import LuaRuntime  # type: ignore
     except ImportError as e:  # pragma: no cover
-        raise RuntimeError("Paket 'lupa' fehlt: uv add lupa") from e
+        raise RuntimeError("Package 'lupa' is missing: uv add lupa") from e
     rt = LuaRuntime(unpack_returned_tuples=True)
     rt.execute(_PRELUDE)
     return rt
@@ -65,7 +65,7 @@ def install_file(*rel: str) -> Path | None:
 # --------------------------------------------------------------------------- #
 @functools.lru_cache(maxsize=None)
 def me_templates() -> dict[str, Any]:
-    """MissionEditor/data/scripts/templates.lua plus selbst gespeicherte Vorlagen."""
+    """MissionEditor/data/scripts/templates.lua plus user-saved templates."""
     out: dict[str, Any] = {}
     f = install_file("MissionEditor", "data", "scripts", "templates.lua")
     if f:
@@ -130,14 +130,14 @@ def weather_preset(name: str) -> dict[str, Any]:
     presets = weather_presets()
     key = next((k for k in presets if k.lower() == name.lower()), None)
     if key is None:
-        raise ValueError(f"Wetter-Preset '{name}' unbekannt. Vorhanden: {list(presets)}")
+        raise ValueError(f"Unknown weather preset '{name}'. Available: {list(presets)}")
     rt = _lua()
     rt.execute(presets[key].read_text(encoding="utf-8", errors="ignore"))
     g = rt.globals()
     for cand in ("vdata", "weather", "preset", "data"):
         if g[cand] is not None and not isinstance(g[cand], str):
             return _to_py(g[cand])
-    raise ValueError(f"Konnte Preset '{key}' nicht lesen.")
+    raise ValueError(f"Could not read preset '{key}'.")
 
 
 @functools.lru_cache(maxsize=None)

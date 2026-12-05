@@ -1,4 +1,4 @@
-"""Trigger-Zonen, Trigger-Regeln, Gruppen-Triggeraktionen, Missionsziele (Goals)."""
+"""Trigger zones, trigger rules, group triggered actions, mission goals."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ _KINDS = {"once": triggers.TriggerOnce, "continuous": triggers.TriggerContinious
 def _zone(m, name: str):
     z = next((z for z in m.triggers.zones() if z.name == name), None)
     if z is None:
-        raise ValueError(f"Zone '{name}' nicht gefunden (list_zones).")
+        raise ValueError(f"Zone '{name}' not found (list_zones).")
     return z
 
 
@@ -49,11 +49,11 @@ def _color(rgba: list[float] | None):
 
 
 # --------------------------------------------------------------------------- #
-# Zonen
+# Zones
 # --------------------------------------------------------------------------- #
 @mcp.tool()
 def list_zones(mission_id: str) -> list[dict[str, Any]]:
-    """Alle Trigger-Zonen (Kreis oder Polygon)."""
+    """All trigger zones (circle or polygon)."""
     return [_zone_dict(z) for z in mission(mission_id).triggers.zones()]
 
 
@@ -61,10 +61,10 @@ def list_zones(mission_id: str) -> list[dict[str, Any]]:
 def add_zone(mission_id: str, name: str, position: dict, radius_m: float = 1500, hidden: bool = False,
              color_rgba: list[float] | None = None, properties: dict[str, str] | None = None,
              linked_unit: str | None = None) -> dict[str, Any]:
-    """Kreisförmige Trigger-Zone. color_rgba 0..1, z. B. [1, 0, 0, 0.15]. linked_unit lässt sie mitwandern."""
+    """Circular trigger zone. color_rgba 0..1, e.g. [1, 0, 0, 0.15]. linked_unit makes it move with a unit."""
     m = touch(mission_id)
     if any(z.name == name for z in m.triggers.zones()):
-        raise ValueError(f"Zone '{name}' gibt es schon.")
+        raise ValueError(f"Zone '{name}' already exists.")
     props = {i + 1: {"key": k, "value": v} for i, (k, v) in enumerate((properties or {}).items())}
     z = m.triggers.add_triggerzone(to_point(m, position), radius_m, hidden, name, _color(color_rgba), props)
     if linked_unit:
@@ -75,10 +75,10 @@ def add_zone(mission_id: str, name: str, position: dict, radius_m: float = 1500,
 @mcp.tool()
 def add_polygon_zone(mission_id: str, name: str, vertices: list[dict], hidden: bool = False,
                      color_rgba: list[float] | None = None) -> dict[str, Any]:
-    """Polygon-Zone (Quad-Point im Editor sind 4 Ecken; DCS akzeptiert auch mehr)."""
+    """Polygon zone (quad point in the editor means 4 corners; DCS also accepts more)."""
     m = touch(mission_id)
     if any(z.name == name for z in m.triggers.zones()):
-        raise ValueError(f"Zone '{name}' gibt es schon.")
+        raise ValueError(f"Zone '{name}' already exists.")
     pts = [to_point(m, v) for v in vertices]
     if len(pts) < 3:
         raise ValueError("Mindestens 3 Ecken.")
@@ -92,12 +92,12 @@ def add_polygon_zone(mission_id: str, name: str, vertices: list[dict], hidden: b
 def modify_zone(mission_id: str, name: str, new_name: str | None = None, position: dict | None = None,
                 radius_m: float | None = None, hidden: bool | None = None,
                 color_rgba: list[float] | None = None) -> dict[str, Any]:
-    """Zone umbenennen, verschieben, Radius/Sichtbarkeit/Farbe ändern."""
+    """Rename or move a zone, change radius/visibility/color."""
     m = touch(mission_id)
     z = _zone(m, name)
     if new_name:
         if any(o.name == new_name for o in m.triggers.zones()):
-            raise ValueError(f"'{new_name}' ist schon vergeben.")
+            raise ValueError(f"'{new_name}' is already taken.")
         z.name = new_name
     if position:
         p = to_point(m, position)
@@ -116,7 +116,7 @@ def modify_zone(mission_id: str, name: str, new_name: str | None = None, positio
 
 @mcp.tool()
 def delete_zone(mission_id: str, name: str) -> dict[str, str]:
-    """Zone löschen (Trigger, die sie nutzen, meldet validate)."""
+    """Delete a zone (validate reports triggers that use it)."""
     m = touch(mission_id)
     z = _zone(m, name)
     m.triggers._zones.remove(z)
@@ -124,7 +124,7 @@ def delete_zone(mission_id: str, name: str) -> dict[str, str]:
 
 
 # --------------------------------------------------------------------------- #
-# Bedingungen und Aktionen bauen
+# Building conditions and actions
 # --------------------------------------------------------------------------- #
 def _conv(m, pname: str, value: Any) -> Any:
     low = pname.lower()
@@ -149,7 +149,7 @@ def _build(m, table: dict, kind: str, spec: dict):
     name = spec.pop("type", None) or spec.pop("predicate", None)
     cls = table.get(name) or next((c for k, c in table.items() if k.lower() == str(name).lower()), None)
     if cls is None:
-        raise ValueError(f"{kind} '{name}' unbekannt. list_trigger_vocabulary zeigt alle.")
+        raise ValueError(f"Unknown {kind} '{name}'. list_trigger_vocabulary shows all of them.")
     sig = inspect.signature(cls.__init__)
     kwargs = {}
     for p in sig.parameters:
@@ -160,7 +160,7 @@ def _build(m, table: dict, kind: str, spec: dict):
                 kwargs[p] = _conv(m, p, spec.pop(key))
                 break
     if spec:
-        raise ValueError(f"{cls.__name__}: unbekannte Parameter {list(spec)}; erlaubt "
+        raise ValueError(f"{cls.__name__}: unknown parameters {list(spec)}; allowed "
                          f"{[p for p in sig.parameters if p != 'self']}")
     if "text" in sig.parameters and "text" not in kwargs:
         kwargs["text"] = m.string("")
@@ -169,9 +169,9 @@ def _build(m, table: dict, kind: str, spec: dict):
 
 @mcp.tool()
 def list_trigger_vocabulary(kind: str = "condition", contains: str | None = None) -> list[dict[str, Any]]:
-    """Bedingungen (kind='condition') oder Aktionen (kind='action') mit Parametern für add_trigger.
+    """Conditions (kind='condition') or actions (kind='action') with parameters for add_trigger.
 
-    Parameter-Werte: Einheiten, Gruppen, Zonen und Flugplätze per Name; Texte als normale Strings.
+    Parameter values: units, groups, zones and airfields by name; texts as plain strings.
     """
     table = condition.condition_map if kind.startswith("cond") else action.actions_map
     out = []
@@ -199,7 +199,7 @@ def _trig_dict(i: int, t) -> dict[str, Any]:
 
 @mcp.tool()
 def list_triggers(mission_id: str) -> list[dict[str, Any]]:
-    """Alle Trigger-Regeln mit Bedingungen und Aktionen (Index ab 0)."""
+    """All trigger rules with conditions and actions (index from 0)."""
     m = mission(mission_id)
     return [_trig_dict(i, t) for i, t in enumerate(m.triggerrules.triggers)]
 
@@ -207,13 +207,13 @@ def list_triggers(mission_id: str) -> list[dict[str, Any]]:
 @mcp.tool()
 def add_trigger(mission_id: str, comment: str, kind: str = "once", conditions: list[dict] | None = None,
                 actions: list[dict] | None = None, event: str = "noevent") -> dict[str, Any]:
-    """Trigger-Regel anlegen.
+    """Create a trigger rule.
 
-    kind: once, continuous, mission_start, condition. conditions/actions: Liste von
-    {"type": "<Klassenname oder Prädikat>", ...Parameter}. Beispiele:
-      conditions=[{"type": "UnitInZone", "unit": "Enfield 1-1", "zone": "Ziel"}]
-      actions=[{"type": "MessageToAll", "text": "Ziel erreicht", "seconds": 10}, {"type": "SetFlag", "flag": 1}]
-    Für ODER zwischen Bedingungen {"type": "Or"} einfügen.
+    kind: once, continuous, mission_start, condition. conditions/actions: list of
+    {"type": "<class name or predicate>", ...parameters}. Examples:
+      conditions=[{"type": "UnitInZone", "unit": "Enfield 1-1", "zone": "Target"}]
+      actions=[{"type": "MessageToAll", "text": "Target reached", "seconds": 10}, {"type": "SetFlag", "flag": 1}]
+    For OR between conditions insert {"type": "Or"}.
     """
     m = touch(mission_id)
     cls = _KINDS.get(kind.lower())
@@ -222,9 +222,9 @@ def add_trigger(mission_id: str, comment: str, kind: str = "once", conditions: l
     ev = _EVENTS.get(event.lower().replace("_", ""), triggers.Event.NoEvent)
     t = cls(ev, comment) if cls is not triggers.TriggerStart else cls(comment=comment)
     for c in conditions or []:
-        t.add_condition(_build(m, COND_BY_NAME, "Bedingung", c))
+        t.add_condition(_build(m, COND_BY_NAME, "condition", c))
     for a in actions or []:
-        t.add_action(_build(m, ACT_BY_NAME, "Aktion", a))
+        t.add_action(_build(m, ACT_BY_NAME, "action", a))
     m.triggerrules.triggers.append(t)
     return _trig_dict(len(m.triggerrules.triggers) - 1, t)
 
@@ -236,7 +236,7 @@ def _trigger(m, index_or_comment: int | str):
     for i, t in enumerate(trs):
         if t.comment == index_or_comment:
             return i, t
-    raise ValueError(f"Trigger '{index_or_comment}' nicht gefunden (list_triggers).")
+    raise ValueError(f"Trigger '{index_or_comment}' not found (list_triggers).")
 
 
 @mcp.tool()
@@ -246,29 +246,29 @@ def modify_trigger(mission_id: str, trigger: int | str, comment: str | None = No
                    remove_action_indices: list[int] | None = None,
                    replace_conditions: list[dict] | None = None,
                    replace_actions: list[dict] | None = None) -> dict[str, Any]:
-    """Trigger (Index oder Kommentar) ändern: umbenennen, Bedingungen/Aktionen ergänzen, entfernen, ersetzen."""
+    """Change a trigger (index or comment): rename, add, remove or replace conditions/actions."""
     m = touch(mission_id)
     i, t = _trigger(m, trigger)
     if comment:
         t.comment = comment
     if replace_conditions is not None:
-        t.rules = [_build(m, COND_BY_NAME, "Bedingung", c) for c in replace_conditions]
+        t.rules = [_build(m, COND_BY_NAME, "condition", c) for c in replace_conditions]
     if replace_actions is not None:
-        t.actions = [_build(m, ACT_BY_NAME, "Aktion", a) for a in replace_actions]
+        t.actions = [_build(m, ACT_BY_NAME, "action", a) for a in replace_actions]
     for idx in sorted(remove_condition_indices or [], reverse=True):
         del t.rules[idx]
     for idx in sorted(remove_action_indices or [], reverse=True):
         del t.actions[idx]
     for c in add_conditions or []:
-        t.add_condition(_build(m, COND_BY_NAME, "Bedingung", c))
+        t.add_condition(_build(m, COND_BY_NAME, "condition", c))
     for a in add_actions or []:
-        t.add_action(_build(m, ACT_BY_NAME, "Aktion", a))
+        t.add_action(_build(m, ACT_BY_NAME, "action", a))
     return _trig_dict(i, t)
 
 
 @mcp.tool()
 def delete_trigger(mission_id: str, trigger: int | str) -> dict[str, Any]:
-    """Trigger löschen (Index oder Kommentar)."""
+    """Delete a trigger (index or comment)."""
     m = touch(mission_id)
     i, t = _trigger(m, trigger)
     del m.triggerrules.triggers[i]
@@ -277,9 +277,9 @@ def delete_trigger(mission_id: str, trigger: int | str) -> dict[str, Any]:
 
 @mcp.tool()
 def add_triggered_action(mission_id: str, group_name: str, task_type: str, params: dict | None = None) -> dict:
-    """'Triggered Action' an einer Gruppe anlegen (im Editor: Gruppe > Triggered Actions).
+    """Create a 'Triggered Action' on a group (in the editor: Group > Triggered Actions).
 
-    Auslösen per Trigger-Aktion {"type": "AITaskPush", "group": "<Gruppe>", "action_index": <Nr ab 1>}.
+    Fire it with the trigger action {"type": "AITaskPush", "group": "<group>", "action_index": <no. from 1>}.
     """
     from .route import build_task
     m = touch(mission_id)
@@ -291,9 +291,9 @@ def add_triggered_action(mission_id: str, group_name: str, task_type: str, param
 
 @mcp.tool()
 def clear_scene_objects_in_zone(mission_id: str, zone_name: str, objects: str = "all") -> dict[str, Any]:
-    """Bäume/Gebäude in einer Zone beim Missionsstart entfernen (Trigger 'Remove scene objects').
+    """Remove trees/buildings in a zone at mission start (trigger 'Remove scene objects').
 
-    objects: all oder trees (wie im Editor).
+    objects: all or trees (as in the editor).
     """
     m = touch(mission_id)
     z = _zone(m, zone_name)
@@ -318,14 +318,14 @@ def _goal_dict(side: str, i: int, gl) -> dict[str, Any]:
 
 @mcp.tool()
 def list_goals(mission_id: str) -> list[dict[str, Any]]:
-    """Missionsziele je Seite (Index ab 0 innerhalb der Seite)."""
+    """Mission goals per side (index from 0 within the side)."""
     m = mission(mission_id)
     return [_goal_dict(side, i, gl) for side, lst in m.goals.goals.items() for i, gl in enumerate(lst)]
 
 
 @mcp.tool()
 def get_goal(mission_id: str, coalition: str, index: int) -> dict[str, Any]:
-    """Ein Missionsziel."""
+    """One mission goal."""
     m = mission(mission_id)
     side = _SIDES[coalition.lower()]
     return _goal_dict(side, index, m.goals.goals[side][index])
@@ -333,15 +333,15 @@ def get_goal(mission_id: str, coalition: str, index: int) -> dict[str, Any]:
 
 @mcp.tool()
 def add_goal(mission_id: str, coalition: str, comment: str, score: int, conditions: list[dict]) -> dict[str, Any]:
-    """Missionsziel mit Punkten. coalition: blue, red oder offline (beide).
+    """Mission goal with points. coalition: blue, red or offline (both).
 
-    conditions wie bei add_trigger, z. B. [{"type": "GroupDead", "group": "SA-11 Site"}].
+    conditions as in add_trigger, e.g. [{"type": "GroupDead", "group": "SA-11 Site"}].
     """
     m = touch(mission_id)
     side = _SIDES[coalition.lower()]
     gl = goals.Goal(comment, score)
     for c in conditions:
-        gl.rules.append(_build(m, COND_BY_NAME, "Bedingung", c))
+        gl.rules.append(_build(m, COND_BY_NAME, "condition", c))
     getattr(m.goals, f"add_{side}")(gl)
     return _goal_dict(side, len(m.goals.goals[side]) - 1, gl)
 
@@ -349,7 +349,7 @@ def add_goal(mission_id: str, coalition: str, comment: str, score: int, conditio
 @mcp.tool()
 def modify_goal(mission_id: str, coalition: str, index: int, comment: str | None = None,
                 score: int | None = None, replace_conditions: list[dict] | None = None) -> dict[str, Any]:
-    """Missionsziel ändern."""
+    """Change a mission goal."""
     m = touch(mission_id)
     side = _SIDES[coalition.lower()]
     gl = m.goals.goals[side][index]
@@ -358,13 +358,13 @@ def modify_goal(mission_id: str, coalition: str, index: int, comment: str | None
     if score is not None:
         gl.score = score
     if replace_conditions is not None:
-        gl.rules = [_build(m, COND_BY_NAME, "Bedingung", c) for c in replace_conditions]
+        gl.rules = [_build(m, COND_BY_NAME, "condition", c) for c in replace_conditions]
     return _goal_dict(side, index, gl)
 
 
 @mcp.tool()
 def delete_goal(mission_id: str, coalition: str, index: int) -> dict[str, Any]:
-    """Missionsziel löschen."""
+    """Delete a mission goal."""
     m = touch(mission_id)
     side = _SIDES[coalition.lower()]
     gl = m.goals.goals[side].pop(index)
@@ -374,6 +374,6 @@ def delete_goal(mission_id: str, coalition: str, index: int) -> dict[str, Any]:
 @mcp.tool()
 def add_coalition_attrition_goal(mission_id: str, coalition: str, enemy_groups: list[str],
                                  score: int = 100, comment: str | None = None) -> dict[str, Any]:
-    """Abnutzungsziel: Punkte, wenn alle genannten gegnerischen Gruppen zerstört sind."""
+    """Attrition goal: points when all the listed enemy groups are destroyed."""
     conds = [{"type": "GroupDead", "group": g} for g in enemy_groups]
     return add_goal(mission_id, coalition, comment or f"Destroy {len(enemy_groups)} groups", score, conds)

@@ -1,4 +1,4 @@
-"""Gemeinsame Bausteine: MCP-Instanz, Session-Store, Positionen, Gruppen-Suche, Lua-Pfade."""
+"""Shared building blocks: MCP instance, session store, positions, group lookup, Lua paths."""
 
 from __future__ import annotations
 
@@ -24,11 +24,11 @@ mcp = MCPServer(
     "dcs-mcp-local",
     version=VERSION,
     instructions=(
-        "Offline-Editor für DCS-World-Missionen (.miz). Ablauf: new_miz oder open_miz liefert eine "
-        "mission_id; alle Änderungen bleiben im Speicher, bis save_miz schreibt. Positionen werden als "
-        '{"lat": .., "lon": ..} (Grad) oder {"x": .., "y": ..} (DCS-Meter) übergeben. '
-        "Was der Nutzer nicht verlangt, bleibt auf dem Mission-Editor-Standard. "
-        "Vor dem Speichern mission_report ausführen. mission_authoring_guide enthält die Checkliste."
+        "Offline editor for DCS World missions (.miz). Workflow: new_miz or open_miz returns a "
+        "mission_id; all changes stay in memory until save_miz writes them. Positions are passed as "
+        '{"lat": .., "lon": ..} (degrees) or {"x": .., "y": ..} (DCS meters). '
+        "Anything the user does not ask for stays at the Mission Editor default. "
+        "Run mission_report before saving. mission_authoring_guide contains the checklist."
     ),
 )
 
@@ -41,10 +41,10 @@ class Session:
     mission: dcs.Mission
     source_path: str | None
     dirty: bool = False
-    original: dict | None = None  # Roh-Dict der geöffneten Datei, für die Erhaltungsschicht
+    original: dict | None = None  # raw dict of the opened file, for the preservation layer
     notes: list[str] = field(default_factory=list)
-    extra_files: dict[str, str] = field(default_factory=dict)  # Zip-Eintrag -> lokale Datei (Kneeboards ...)
-    removed_files: set[str] = field(default_factory=set)  # Zip-Einträge des Originals, die wegfallen sollen
+    extra_files: dict[str, str] = field(default_factory=dict)  # zip entry -> local file (kneeboards ...)
+    removed_files: set[str] = field(default_factory=set)  # zip entries of the original that should be dropped
 
 
 SESSIONS: dict[str, Session] = {}
@@ -60,7 +60,7 @@ def session(mission_id: str) -> Session:
     try:
         return SESSIONS[mission_id]
     except KeyError:
-        raise ValueError(f"Keine offene Session '{mission_id}'. list_sessions zeigt alle.") from None
+        raise ValueError(f"No open session '{mission_id}'. list_sessions shows all of them.") from None
 
 
 def mission(mission_id: str) -> dcs.Mission:
@@ -74,7 +74,7 @@ def touch(mission_id: str) -> dcs.Mission:
 
 
 # --------------------------------------------------------------------------- #
-# Terrains und Typen
+# Terrains and types
 # --------------------------------------------------------------------------- #
 def terrain_classes() -> dict[str, type[Terrain]]:
     out: dict[str, type[Terrain]] = {}
@@ -125,7 +125,7 @@ def unit_type(category: str, type_id: str):
     try:
         table = unit_maps()[category]
     except KeyError:
-        raise ValueError(f"Kategorie '{category}' unbekannt: plane, helicopter, vehicle, ship, static") from None
+        raise ValueError(f"Unknown category '{category}': plane, helicopter, vehicle, ship, static") from None
     if type_id in table:
         return table[type_id]
     low = type_id.lower()
@@ -133,7 +133,7 @@ def unit_type(category: str, type_id: str):
         if k.lower() == low or getattr(v, "name", "").lower() == low:
             return v
     near = [k for k in table if low in k.lower()][:10]
-    raise ValueError(f"Unbekannter {category}-Typ '{type_id}'. Ähnlich: {near or 'keine'} (list_unit_types)")
+    raise ValueError(f"Unknown {category} type '{type_id}'. Similar: {near or 'none'} (list_unit_types)")
 
 
 def any_unit_type(type_id: str):
@@ -141,7 +141,7 @@ def any_unit_type(type_id: str):
         table = unit_maps()[cat]
         if type_id in table:
             return cat, table[type_id]
-    raise ValueError(f"Typ '{type_id}' ist in keiner Kategorie bekannt.")
+    raise ValueError(f"Type '{type_id}' is not known in any category.")
 
 
 def main_task(name: str):
@@ -149,19 +149,19 @@ def main_task(name: str):
     if not (inspect.isclass(cls) and issubclass(cls, dcs.task.MainTask)):
         names = [n for n, o in vars(dcs.task).items()
                  if inspect.isclass(o) and issubclass(o, dcs.task.MainTask) and o is not dcs.task.MainTask]
-        raise ValueError(f"Unbekannter Haupttask '{name}'. Möglich: {names}")
+        raise ValueError(f"Unknown main task '{name}'. Possible: {names}")
     return cls
 
 
 # --------------------------------------------------------------------------- #
-# Positionen
+# Positions
 # --------------------------------------------------------------------------- #
 def to_point(m_or_terrain, pos: dict | list | tuple) -> mapping.Point:
     terrain = m_or_terrain.terrain if isinstance(m_or_terrain, dcs.Mission) else m_or_terrain
     if isinstance(pos, (list, tuple)) and len(pos) == 2:
         pos = {"lat": pos[0], "lon": pos[1]}
     if not isinstance(pos, dict):
-        raise ValueError('Position als {"lat":..,"lon":..} oder {"x":..,"y":..} angeben.')
+        raise ValueError('Give the position as {"lat":..,"lon":..} or {"x":..,"y":..}.')
     if "lat_lon" in pos:
         pos = pos["lat_lon"]
     lat = pos.get("lat", pos.get("latitude"))
@@ -170,7 +170,7 @@ def to_point(m_or_terrain, pos: dict | list | tuple) -> mapping.Point:
         return mapping.Point.from_latlng(mapping.LatLng(float(lat), float(lon)), terrain)
     if "x" in pos and "y" in pos:
         return mapping.Point(float(pos["x"]), float(pos["y"]), terrain)
-    raise ValueError(f"Position {pos} hat weder lat/lon noch x/y.")
+    raise ValueError(f"Position {pos} has neither lat/lon nor x/y.")
 
 
 def point_out(p: mapping.Point) -> dict[str, float]:
@@ -187,7 +187,7 @@ def offset(p: mapping.Point, heading: float, distance_m: float) -> mapping.Point
 
 
 # --------------------------------------------------------------------------- #
-# Gruppen und Einheiten
+# Groups and units
 # --------------------------------------------------------------------------- #
 CATEGORIES = ("plane", "helicopter", "vehicle", "ship", "static")
 
@@ -206,7 +206,7 @@ def find_group(m: dcs.Mission, name: str) -> tuple[str, Any, str, Any]:
             return side, country, cat, g
     low = name.lower()
     hits = [str(g.name) for *_r, g in iter_groups(m) if low in str(g.name).lower()]
-    raise ValueError(f"Gruppe '{name}' nicht gefunden." + (f" Meintest du {hits[:8]}?" if hits else ""))
+    raise ValueError(f"Group '{name}' not found." + (f" Did you mean {hits[:8]}?" if hits else ""))
 
 
 def find_unit(m: dcs.Mission, name: str):
@@ -214,7 +214,7 @@ def find_unit(m: dcs.Mission, name: str):
         for u in g.units:
             if str(u.name) == name:
                 return side, country, cat, g, u
-    raise ValueError(f"Einheit '{name}' nicht gefunden.")
+    raise ValueError(f"Unit '{name}' not found.")
 
 
 def side_of_country(m: dcs.Mission, country_name: str) -> str | None:
@@ -232,7 +232,7 @@ def country(m: dcs.Mission, name: str):
             for cc in coal.countries.values():
                 if cc.name.lower() == name.lower() or getattr(cc, "shortname", "").lower() == name.lower():
                     return cc
-        raise ValueError(f"Land '{name}' ist in keiner Koalition dieser Mission (set_country_coalition).")
+        raise ValueError(f"Country '{name}' is not in any coalition of this mission (set_country_coalition).")
     return c
 
 
@@ -285,7 +285,7 @@ def group_dict(side: str, ctry, cat: str, g, full: bool = True) -> dict[str, Any
 
 
 # --------------------------------------------------------------------------- #
-# JSON-sichere Ausgabe und Lua-Pfade
+# JSON-safe output and Lua paths
 # --------------------------------------------------------------------------- #
 def jsonable(v: Any, depth: int = 0) -> Any:
     if depth > 60:
@@ -314,7 +314,7 @@ def parse_path(path: str) -> list[Any]:
         else:
             parts.append(int(idx))
     if not parts:
-        raise ValueError("Leerer Pfad.")
+        raise ValueError("Empty path.")
     return parts
 
 
@@ -328,15 +328,15 @@ def path_get(root: Any, parts: list[Any]) -> Any:
             elif str(p) in cur:
                 cur = cur[str(p)]
             else:
-                hint = " (DCS-Lua-Tabellen beginnen bei 1)" if p == 0 else ""
+                hint = " (DCS Lua tables start at 1)" if p == 0 else ""
                 keys = list(cur.keys())[:20]
-                raise ValueError(f"Pfad '{here}': Schlüssel {p!r} fehlt{hint}. Vorhanden: {keys}")
+                raise ValueError(f"Path '{here}': key {p!r} missing{hint}. Present: {keys}")
         elif isinstance(cur, list):
             if not isinstance(p, int) or not 1 <= p <= len(cur):
-                raise ValueError(f"Pfad '{here}': Index {p!r} außerhalb 1..{len(cur)}")
+                raise ValueError(f"Path '{here}': index {p!r} outside 1..{len(cur)}")
             cur = cur[p - 1]
         else:
-            raise ValueError(f"Pfad '{here}': {type(cur).__name__} hat keine Unterelemente.")
+            raise ValueError(f"Path '{here}': {type(cur).__name__} has no children.")
     return cur
 
 
@@ -351,11 +351,11 @@ def path_set(root: Any, parts: list[Any], value: Any) -> None:
         else:
             parent[key] = value
     else:
-        raise ValueError("Ziel ist keine Tabelle.")
+        raise ValueError("Target is not a table.")
 
 
 def lua_keys(v: Any) -> Any:
-    """JSON-Werte zurück in Lua-Form: numerische String-Schlüssel werden ints."""
+    """Convert JSON values back to Lua form: numeric string keys become ints."""
     if isinstance(v, dict):
         return {(int(k) if isinstance(k, str) and k.lstrip("-").isdigit() else k): lua_keys(x) for k, x in v.items()}
     if isinstance(v, list):
@@ -364,7 +364,7 @@ def lua_keys(v: Any) -> Any:
 
 
 # --------------------------------------------------------------------------- #
-# Datei-Roundtrip: Roh-Dicts lesen/schreiben
+# File round trip: read/write raw dicts
 # --------------------------------------------------------------------------- #
 def read_miz_tables(path: str) -> dict[str, Any]:
     out: dict[str, Any] = {}
@@ -387,7 +387,7 @@ def rewrite_miz_table(path: str, table: str, value: dict) -> None:
 
 
 def reload_through_file(mission_id: str, mutate) -> Any:
-    """Mission in eine Temp-Datei speichern, Roh-Tabellen ändern lassen, neu laden."""
+    """Save the mission to a temp file, let the raw tables be changed, reload it."""
     s = session(mission_id)
     fd, tmp = tempfile.mkstemp(suffix=".miz")
     os.close(fd)
@@ -409,7 +409,7 @@ def reload_through_file(mission_id: str, mutate) -> Any:
 
 
 # --------------------------------------------------------------------------- #
-# Erhaltungsschicht: Schlüssel, die pydcs nicht kennt, beim Speichern zurücksetzen
+# Preservation layer: restore keys that pydcs does not know when saving
 # --------------------------------------------------------------------------- #
 _ID_KEYS = ("unitId", "groupId", "zoneId", "linkUnit", "airdromeId", "id")
 
@@ -423,7 +423,7 @@ def _identity(d: Any) -> tuple | None:
 
 
 def restore_missing(orig: Any, new: Any, path: str = "", report: list | None = None) -> list:
-    """Fehlende Schlüssel aus `orig` in `new` einsetzen. Listen/Index-Tabellen werden über IDs zugeordnet."""
+    """Put missing keys from `orig` into `new`. Lists/index tables are matched by IDs."""
     report = [] if report is None else report
     if not (isinstance(orig, dict) and isinstance(new, dict)):
         return report

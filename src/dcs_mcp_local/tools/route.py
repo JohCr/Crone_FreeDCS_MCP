@@ -1,4 +1,4 @@
-"""Routen und Tasks: Wegpunkte setzen/ändern/löschen, Tasks an Wegpunkten verwalten."""
+"""Routes and tasks: set/change/delete waypoints, manage tasks on waypoints."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from ..core import find_group, find_unit, jsonable, mcp, mission, to_point, touc
 from .read import _airport, get_route
 
 # --------------------------------------------------------------------------- #
-# Task-Bau aus Name + Parametern
+# Building tasks from name + parameters
 # --------------------------------------------------------------------------- #
 TASK_CLASSES = {n: o for n, o in vars(task).items()
                 if inspect.isclass(o) and issubclass(o, task.Task) and o not in (task.Task, task.Option)
@@ -30,10 +30,10 @@ def _target_type(name: str):
         nxt = None
         for cand in [part, part.replace(" ", "")]:
             nxt = getattr(node, cand, None) or nxt
-        if nxt is None:  # irgendwo im Baum suchen
+        if nxt is None:  # search anywhere in the tree
             found = _search_target(task.Targets.All, part.lower())
             if found is None:
-                raise ValueError(f"Zieltyp '{name}' unbekannt (z. B. Air, GroundUnits.AirDefence, Naval).")
+                raise ValueError(f"Unknown target type '{name}' (e.g. Air, GroundUnits.AirDefence, Naval).")
             return found
         node = nxt
     return node
@@ -76,7 +76,7 @@ def _convert(m, pname: str, annot: Any, value: Any) -> Any:
         for member in ann:
             if member.name.lower() == value.lower() or str(member.value).lower() == value.lower():
                 return member
-        raise ValueError(f"{pname}: '{value}' nicht in {[e.name for e in ann]}")
+        raise ValueError(f"{pname}: '{value}' not in {[e.name for e in ann]}")
     return value
 
 
@@ -84,7 +84,7 @@ def build_task(m, task_type: str, params: dict | None = None):
     cls = TASK_CLASSES.get(task_type) or next(
         (c for n, c in TASK_CLASSES.items() if n.lower() == task_type.lower()), None)
     if cls is None:
-        raise ValueError(f"Task '{task_type}' unbekannt. list_task_types zeigt alle.")
+        raise ValueError(f"Unknown task '{task_type}'. list_task_types shows all of them.")
     params = dict(params or {})
     sig = inspect.signature(cls.__init__)
     kwargs = {}
@@ -101,17 +101,17 @@ def build_task(m, task_type: str, params: dict | None = None):
             continue
         kwargs[pname] = _convert(m, pname, p.annotation, params.pop(pname))
     if params:
-        raise ValueError(f"Unbekannte Parameter für {cls.__name__}: {list(params)}. Erlaubt: "
+        raise ValueError(f"Unknown parameters for {cls.__name__}: {list(params)}. Allowed: "
                          f"{[n for n in sig.parameters if n != 'self']}")
     return cls(**kwargs)
 
 
 @mcp.tool()
 def list_task_types(contains: str | None = None) -> list[dict[str, Any]]:
-    """Alle Task-/Befehls-/Optionsklassen für add_task mit ihren Parametern.
+    """All task/command/option classes for add_task with their parameters.
 
-    Positionen als {"lat","lon"}, Gruppen/Einheiten/Flugplätze per Name, targets als Liste wie
-    ["Air"], ["GroundUnits.AirDefence"]; Enums per Name.
+    Positions as {"lat","lon"}, groups/units/airfields by name, targets as a list like
+    ["Air"], ["GroundUnits.AirDefence"]; enums by name.
     """
     out = []
     for n, c in sorted(TASK_CLASSES.items()):
@@ -127,7 +127,7 @@ def list_task_types(contains: str | None = None) -> list[dict[str, Any]]:
 
 
 # --------------------------------------------------------------------------- #
-# Wegpunkte
+# Waypoints
 # --------------------------------------------------------------------------- #
 _WP_TYPES = {
     "turning_point": ("Turning Point", PointAction.TurningPoint),
@@ -184,17 +184,17 @@ def add_waypoint(mission_id: str, group_name: str, position: dict | None = None,
                  altitude_m: float | None = None, speed_kmh: float | None = None,
                  waypoint_type: str | None = None, index: int | None = None, name: str | None = None,
                  alt_type: str | None = None, airfield: str | None = None) -> list[dict[str, Any]]:
-    """Wegpunkt anhängen (oder an index einfügen).
+    """Append a waypoint (or insert it at index).
 
-    waypoint_type: turning_point, fly_over, land (mit airfield), off_road, on_road, cone, diamond, line_abreast,
-    vee, echelon_left, echelon_right. alt_type: BARO oder RADIO. Ohne Höhe/Tempo: Werte des Vorgängers.
+    waypoint_type: turning_point, fly_over, land (with airfield), off_road, on_road, cone, diamond, line_abreast,
+    vee, echelon_left, echelon_right. alt_type: BARO or RADIO. Without altitude/speed: values of the previous one.
     """
     m = touch(mission_id)
     _s, _c, cat, g = find_group(m, group_name)
     if cat == "static":
-        raise ValueError("Statics haben keine Route.")
+        raise ValueError("Statics have no route.")
     if position is None and not (waypoint_type == "land" and airfield):
-        raise ValueError("position angeben (oder waypoint_type='land' mit airfield).")
+        raise ValueError("Give a position (or waypoint_type='land' with airfield).")
     mp = _make_point(m, cat, g, position, altitude_m, speed_kmh, waypoint_type, name, alt_type, airfield)
     if index is None:
         g.points.append(mp)
@@ -209,13 +209,13 @@ def modify_waypoint(mission_id: str, group_name: str, index: int, position: dict
                     waypoint_type: str | None = None, name: str | None = None, alt_type: str | None = None,
                     eta_s: float | None = None, eta_locked: bool | None = None,
                     speed_locked: bool | None = None) -> dict[str, Any]:
-    """Wegpunkt (Index ab 0) ändern. Wegpunkt 0 verschiebt bei Bodengruppen auch die Einheiten mit."""
+    """Change a waypoint (index from 0). For ground groups, waypoint 0 also moves the units."""
     m = touch(mission_id)
     _s, _c, cat, g = find_group(m, group_name)
     try:
         p = g.points[index]
     except IndexError:
-        raise ValueError(f"Index {index} gibt es nicht (0..{len(g.points) - 1}).") from None
+        raise ValueError(f"Index {index} does not exist (0..{len(g.points) - 1}).") from None
     if position:
         newp = to_point(m, position)
         if index == 0 and cat in ("vehicle", "ship"):
@@ -238,20 +238,20 @@ def modify_waypoint(mission_id: str, group_name: str, index: int, position: dict
 
 @mcp.tool()
 def remove_waypoint(mission_id: str, group_name: str, index: int) -> list[dict[str, Any]]:
-    """Wegpunkt löschen (Wegpunkt 0 nicht: der ist der Start)."""
+    """Delete a waypoint (not waypoint 0: that is the start)."""
     m = touch(mission_id)
     _s, _c, _cat, g = find_group(m, group_name)
     if index == 0:
-        raise ValueError("Wegpunkt 0 ist der Startpunkt und bleibt.")
+        raise ValueError("Waypoint 0 is the start point and stays.")
     del g.points[index]
     return get_route(mission_id, group_name)
 
 
 @mcp.tool()
 def set_route(mission_id: str, group_name: str, waypoints: list[dict], keep_first: bool = True) -> list[dict]:
-    """Route ersetzen. waypoints: Liste von {position, altitude_m?, speed_kmh?, waypoint_type?, name?, airfield?}.
+    """Replace the route. waypoints: list of {position, altitude_m?, speed_kmh?, waypoint_type?, name?, airfield?}.
 
-    keep_first behält Wegpunkt 0 (Start/Parkplatz).
+    keep_first keeps waypoint 0 (start/parking spot).
     """
     m = touch(mission_id)
     _s, _c, cat, g = find_group(m, group_name)
@@ -271,15 +271,15 @@ def _point(m, group_name: str, waypoint_index: int):
     try:
         return g, g.points[waypoint_index]
     except IndexError:
-        raise ValueError(f"Wegpunkt {waypoint_index} gibt es nicht.") from None
+        raise ValueError(f"Waypoint {waypoint_index} does not exist.") from None
 
 
 @mcp.tool()
 def add_task(mission_id: str, group_name: str, task_type: str, params: dict | None = None,
              waypoint_index: int = 0, position_in_list: int | None = None) -> list[dict[str, Any]]:
-    """Task, Befehl oder Option an einen Wegpunkt hängen (Standard: Wegpunkt 0 = ab Start).
+    """Attach a task, command or option to a waypoint (default: waypoint 0 = from the start).
 
-    task_type: Klassenname aus list_task_types, z. B. 'EngageTargets' {"max_distance": 80000,
+    task_type: class name from list_task_types, e.g. 'EngageTargets' {"max_distance": 80000,
     "targets": ["Air"]}, 'OrbitAction' {"altitude": 7000, "speed": 700}, 'AttackGroup'
     {"group_id": "SA-11 Site"}, 'OptROE' {"value": "WeaponFree"}, 'ActivateBeaconCommand'
     {"channel": 40, "modechannel": "Y", "callsign": "TKR", "unit_id": "Texaco 1-1"}.
@@ -297,7 +297,7 @@ def add_task(mission_id: str, group_name: str, task_type: str, params: dict | No
 @mcp.tool()
 def modify_task(mission_id: str, group_name: str, waypoint_index: int, task_index: int,
                 params: dict) -> dict[str, Any]:
-    """Parameter eines bestehenden Tasks ändern (params wie in get_route angezeigt, werden zusammengeführt)."""
+    """Change the parameters of an existing task (params as shown by get_route; they are merged)."""
     m = touch(mission_id)
     _g, p = _point(m, group_name, waypoint_index)
     t = p.tasks[task_index]
@@ -308,7 +308,7 @@ def modify_task(mission_id: str, group_name: str, waypoint_index: int, task_inde
 
 @mcp.tool()
 def remove_task(mission_id: str, group_name: str, waypoint_index: int, task_index: int) -> list[dict]:
-    """Task an einem Wegpunkt entfernen."""
+    """Remove a task from a waypoint."""
     m = touch(mission_id)
     _g, p = _point(m, group_name, waypoint_index)
     del p.tasks[task_index]
@@ -318,7 +318,7 @@ def remove_task(mission_id: str, group_name: str, waypoint_index: int, task_inde
 @mcp.tool()
 def set_task_enabled(mission_id: str, group_name: str, waypoint_index: int, task_index: int,
                      enabled: bool) -> dict[str, Any]:
-    """Task an-/abschalten, ohne ihn zu löschen."""
+    """Enable/disable a task without deleting it."""
     m = touch(mission_id)
     _g, p = _point(m, group_name, waypoint_index)
     t = p.tasks[task_index]

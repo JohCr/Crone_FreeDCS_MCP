@@ -1,4 +1,4 @@
-"""Sessions: anlegen, öffnen, speichern, schließen."""
+"""Sessions: create, open, save, close."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from ..core import (SESSIONS, mcp, new_session, read_miz_tables, restore_missing
                     terrain_class, terrain_classes)
 from .read import summarize_mission
 
-# Bereiche, die pydcs vollständig modelliert und die der Nutzer gezielt ändert: nicht "reparieren"
+# Areas pydcs models completely and that the user changes deliberately: don't "repair" them
 _NO_RESTORE = {"trig", "trigrules", "result", "goals", "drawings", "coalition_restore_skip"}
 
 
@@ -27,21 +27,21 @@ def _resolve_path(path: str, must_exist: bool) -> str:
     if must_exist and not os.path.exists(p):
         folder = os.path.dirname(p)
         listing = sorted(f for f in os.listdir(folder) if f.lower().endswith(".miz"))[:40] if os.path.isdir(folder) else []
-        raise ValueError(f"'{p}' gibt es nicht. .miz-Dateien in {folder}: {listing}")
+        raise ValueError(f"'{p}' does not exist. .miz files in {folder}: {listing}")
     return p
 
 
 @mcp.tool()
 def list_theaters() -> list[str]:
-    """Alle Karten, die diese pydcs-Version kennt (für new_miz)."""
+    """All maps this pydcs version knows (for new_miz)."""
     return sorted(c.__name__ for c in terrain_classes().values())
 
 
 @mcp.tool()
 def new_miz(terrain: str) -> dict[str, Any]:
-    """Neue leere Mission auf einer Karte anlegen, z. B. 'Caucasus', 'Syria', 'PersianGulf'.
+    """Create a new empty mission on a map, e.g. 'Caucasus', 'Syria', 'PersianGulf'.
 
-    Sonst bleibt alles auf Editor-Standard: keine Gruppen, kein Briefing, keine Trigger.
+    Everything else stays at the editor default: no groups, no briefing, no triggers.
     """
     cls = terrain_class(terrain)
     m = dcs.Mission(cls())
@@ -51,9 +51,9 @@ def new_miz(terrain: str) -> dict[str, Any]:
 
 @mcp.tool()
 def open_miz(path: str) -> dict[str, Any]:
-    """Bestehende .miz öffnen. Ein reiner Dateiname wird im DCS-Missionsordner gesucht.
+    """Open an existing .miz. A bare file name is looked up in the DCS missions folder.
 
-    Die Session lebt im Speicher bis close_miz; save_miz schließt sie nicht.
+    The session lives in memory until close_miz; save_miz does not close it.
     """
     p = _resolve_path(path, must_exist=True)
     original = read_miz_tables(p)
@@ -69,10 +69,10 @@ def open_miz(path: str) -> dict[str, Any]:
 
 @mcp.tool()
 def save_miz(mission_id: str, path: str | None = None) -> dict[str, Any]:
-    """Session als .miz schreiben (atomar). Ohne path wird die geöffnete Datei überschrieben.
+    """Write the session as a .miz (atomically). Without path the opened file is overwritten.
 
-    Beim Speichern einer geöffneten Datei werden Schlüssel, die pydcs nicht kennt, aus dem Original
-    zurückgesetzt (`preserved`), damit nichts verloren geht.
+    When saving an opened file, keys pydcs does not know are restored from the original
+    (`preserved`) so nothing gets lost.
     """
     s = session(mission_id)
     if path:
@@ -80,7 +80,7 @@ def save_miz(mission_id: str, path: str | None = None) -> dict[str, Any]:
     elif s.source_path:
         target = s.source_path
     else:
-        raise ValueError("Neue Mission: bitte path angeben (Dateiname reicht, landet im DCS-Missionsordner).")
+        raise ValueError("New mission: please give a path (a file name is enough, it goes to the DCS missions folder).")
     os.makedirs(os.path.dirname(target), exist_ok=True)
     fd, tmp = tempfile.mkstemp(suffix=".miz", dir=os.path.dirname(target))
     os.close(fd)
@@ -122,8 +122,8 @@ def _trig_sig(rule: dict) -> tuple:
 
 
 def _restore_triggers(orig: dict, new: dict) -> list[str]:
-    """Trigger-Regeln, die seit dem Öffnen gleich geblieben sind, bekommen verlorene Schlüssel zurück
-    (z. B. start_delay); geänderte Regeln bleiben, wie sie sind. Von 'trig' nur fehlende Top-Level-Schlüssel."""
+    """Trigger rules that are unchanged since opening get their lost keys back
+    (e.g. start_delay); changed rules stay as they are. From 'trig' only missing top-level keys."""
     rep: list[str] = []
     o_rules, n_rules = orig.get("trigrules") or {}, new.get("trigrules") or {}
     pool = {}
@@ -143,8 +143,8 @@ def _restore_triggers(orig: dict, new: dict) -> list[str]:
 
 
 def _merge_files(s, tmp: str) -> list[str]:
-    """Zip-Einträge des Originals, die pydcs nicht schreibt (Kneeboards, Skripte außerhalb l10n ...),
-    sowie neu hinzugefügte Dateien in die neue .miz übernehmen."""
+    """Copy zip entries of the original that pydcs does not write (kneeboards, scripts outside l10n ...),
+    as well as newly added files, into the new .miz."""
     import zipfile
     with zipfile.ZipFile(tmp) as z:
         present = set(z.namelist())
@@ -169,7 +169,7 @@ def _merge_files(s, tmp: str) -> list[str]:
 
 @mcp.tool()
 def close_miz(mission_id: str) -> dict[str, Any]:
-    """Session aus dem Speicher werfen. Ungespeicherte Änderungen gehen verloren."""
+    """Drop the session from memory. Unsaved changes are lost."""
     s = session(mission_id)
     del SESSIONS[mission_id]
     return {"closed": mission_id, "had_unsaved_changes": s.dirty}
@@ -177,6 +177,6 @@ def close_miz(mission_id: str) -> dict[str, Any]:
 
 @mcp.tool()
 def list_sessions() -> list[dict[str, Any]]:
-    """Alle offenen Sessions."""
+    """All open sessions."""
     return [{"mission_id": k, "theater": s.mission.terrain.__class__.__name__, "path": s.source_path,
              "dirty": s.dirty} for k, s in SESSIONS.items()]

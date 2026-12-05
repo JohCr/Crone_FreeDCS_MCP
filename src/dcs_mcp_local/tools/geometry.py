@@ -1,4 +1,4 @@
-"""Geometrie in DCS-Koordinaten der Karte (flache Projektion, Meter). Braucht eine mission_id für die Karte."""
+"""Geometry in the map's DCS coordinates (flat projection, meters). Needs a mission_id for the map."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from ..core import heading_deg, mcp, mission, point_out, to_point
 def _zone_shape(m, zone_name: str):
     z = next((z for z in m.triggers.zones() if z.name == zone_name), None)
     if z is None:
-        raise ValueError(f"Zone '{zone_name}' nicht gefunden (list_zones).")
+        raise ValueError(f"Zone '{zone_name}' not found (list_zones).")
     verts = getattr(z, "verticies", None)
     return z, ([(v.x, v.y) for v in verts] if verts else None)
 
@@ -32,7 +32,7 @@ def _inside(z, poly, p: mapping.Point) -> bool:
 
 @mcp.tool()
 def distance_between(mission_id: str, a: dict, b: dict) -> dict[str, float]:
-    """Distanz zwischen zwei Positionen in m, km und NM."""
+    """Distance between two positions in m, km and NM."""
     m = mission(mission_id)
     d = to_point(m, a).distance_to_point(to_point(m, b))
     return {"m": round(d, 1), "km": round(d / 1000, 3), "nm": round(d / 1852, 3)}
@@ -40,7 +40,7 @@ def distance_between(mission_id: str, a: dict, b: dict) -> dict[str, float]:
 
 @mcp.tool()
 def heading_between(mission_id: str, a: dict, b: dict) -> dict[str, float]:
-    """Kurs von a nach b (Grad, Kartennord der DCS-Projektion) und Gegenkurs."""
+    """Heading from a to b (degrees, map north of the DCS projection) and the reciprocal."""
     m = mission(mission_id)
     h = heading_deg(to_point(m, a), to_point(m, b))
     return {"heading_deg": round(h, 1), "reciprocal_deg": round((h + 180) % 360, 1)}
@@ -48,7 +48,7 @@ def heading_between(mission_id: str, a: dict, b: dict) -> dict[str, float]:
 
 @mcp.tool()
 def bearing_distance_from(mission_id: str, origin: dict, target: dict) -> dict[str, float]:
-    """Peilung und Entfernung von origin zu target (z. B. Bullseye-Angabe)."""
+    """Bearing and range from origin to target (e.g. a bullseye call)."""
     m = mission(mission_id)
     o, t = to_point(m, origin), to_point(m, target)
     d = o.distance_to_point(t)
@@ -57,20 +57,20 @@ def bearing_distance_from(mission_id: str, origin: dict, target: dict) -> dict[s
 
 @mcp.tool()
 def point_from_heading(mission_id: str, origin: dict, heading_deg: float, distance_m: float) -> dict[str, float]:
-    """Punkt in Kurs/Entfernung von origin."""
+    """Point at a heading/distance from origin."""
     m = mission(mission_id)
     return point_out(to_point(m, origin).point_from_heading(heading_deg, distance_m))
 
 
 @mcp.tool()
 def midpoint(mission_id: str, a: dict, b: dict) -> dict[str, float]:
-    """Mittelpunkt zweier Positionen."""
+    """Midpoint of two positions."""
     return lerp_point(mission_id, a, b, 0.5)
 
 
 @mcp.tool()
 def lerp_point(mission_id: str, a: dict, b: dict, fraction: float) -> dict[str, float]:
-    """Punkt bei fraction (0 = a, 1 = b) auf der Strecke a-b."""
+    """Point at fraction (0 = a, 1 = b) along the segment a-b."""
     m = mission(mission_id)
     pa, pb = to_point(m, a), to_point(m, b)
     return point_out(mapping.Point(pa.x + (pb.x - pa.x) * fraction, pa.y + (pb.y - pa.y) * fraction, m.terrain))
@@ -79,7 +79,7 @@ def lerp_point(mission_id: str, a: dict, b: dict, fraction: float) -> dict[str, 
 @mcp.tool()
 def random_point_within(mission_id: str, center: dict | None = None, radius_m: float | None = None,
                         zone_name: str | None = None, count: int = 1, seed: int | None = None) -> list[dict]:
-    """Zufallspunkte in einem Kreis (center+radius_m) oder in einer Trigger-Zone."""
+    """Random points in a circle (center+radius_m) or in a trigger zone."""
     m = mission(mission_id)
     rnd = random.Random(seed)
     out = []
@@ -95,7 +95,7 @@ def random_point_within(mission_id: str, center: dict | None = None, radius_m: f
         c, r = z.position, z.radius
     else:
         if center is None or radius_m is None:
-            raise ValueError("center+radius_m oder zone_name angeben.")
+            raise ValueError("Give center+radius_m or zone_name.")
         c, r = to_point(m, center), radius_m
     for _ in range(count):
         ang, dist = rnd.uniform(0, 360), r * math.sqrt(rnd.random())
@@ -105,7 +105,7 @@ def random_point_within(mission_id: str, center: dict | None = None, radius_m: f
 
 @mcp.tool()
 def point_in_zone(mission_id: str, position: dict, zone_name: str) -> dict[str, Any]:
-    """Liegt die Position in der Trigger-Zone (Kreis oder Polygon)?"""
+    """Is the position inside the trigger zone (circle or polygon)?"""
     m = mission(mission_id)
     z, poly = _zone_shape(m, zone_name)
     return {"inside": _inside(z, poly, to_point(m, position)), "zone": zone_name}
@@ -113,7 +113,7 @@ def point_in_zone(mission_id: str, position: dict, zone_name: str) -> dict[str, 
 
 @mcp.tool()
 def points_in_zone(mission_id: str, positions: list[dict], zone_name: str) -> list[bool]:
-    """Für viele Positionen: in der Zone ja/nein (gleiche Reihenfolge)."""
+    """For many positions: inside the zone yes/no (same order)."""
     m = mission(mission_id)
     z, poly = _zone_shape(m, zone_name)
     return [_inside(z, poly, to_point(m, p)) for p in positions]
@@ -121,7 +121,7 @@ def points_in_zone(mission_id: str, positions: list[dict], zone_name: str) -> li
 
 @mcp.tool()
 def bearing_distance(lat1: float, lon1: float, lat2: float, lon2: float) -> dict[str, float]:
-    """Großkreis-Kurs (°rechtweisend) und Distanz zwischen zwei Breiten/Längen, ohne Session."""
+    """Great-circle course (true) and distance between two lat/lon points, no session needed."""
     r = 6371.0088
     p1, p2 = math.radians(lat1), math.radians(lat2)
     dl = math.radians(lon2 - lon1)

@@ -1,4 +1,4 @@
-"""Gelände-Tools mit einem künstlichen DCS-Export testen (schreibt nur in ein Temp-Verzeichnis)."""
+"""Tests the terrain tools against a synthetic DCS export (only writes to a temp directory)."""
 import math
 import sys
 import tempfile
@@ -18,7 +18,7 @@ from dcs_mcp_local.core import to_point  # noqa: E402
 c = to_point(m, {"lat": 42.18, "lon": 42.48})
 step, n = 100.0, 201
 x0, y0 = c.x - 10000, c.y - 10000
-# künstliches Gelände: Hügel (500 m) in der Mitte, Wasser im Westen, Straße Nord-Süd bei y0+15000
+# synthetic terrain: hill (500 m) in the middle, water in the west, north-south road at y0+15000
 with open(tmp / "export" / "Caucasus_test.txt", "w") as f:
     f.write(f"Caucasus {x0} {y0} {step} {n} {n}\n")
     for i in range(n):

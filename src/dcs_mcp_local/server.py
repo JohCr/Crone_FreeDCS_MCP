@@ -1,16 +1,16 @@
-"""Einstiegspunkt: eigener DCS-MCP-Server zum Offline-Bearbeiten von .miz-Dateien.
+"""Entry point: standalone DCS MCP server for offline editing of .miz files.
 
-Architektur:
+Architecture:
   Claude  --stdio/JSON-RPC-->  MCPServer (mcp-SDK 2.x)  -->  Session-Store (RAM)
-                                                         -->  pydcs (liest/schreibt .miz)
-                                                         -->  ED-Daten aus der eigenen DCS-Installation (lupa)
-                                                         -->  Geländekacheln aus DCS-Export (numpy)
-Nichts wird auf die Platte geschrieben, bevor save_miz aufgerufen wird.
+                                                         -->  pydcs (reads/writes .miz)
+                                                         -->  ED data from your own DCS installation (lupa)
+                                                         -->  terrain tiles from a DCS export (numpy)
+Nothing is written to disk until save_miz is called.
 """
 
 from __future__ import annotations
 
-from . import tools  # noqa: F401  (registriert alle Tools)
+from . import tools  # noqa: F401  (registers all tools)
 from .core import mcp
 
 

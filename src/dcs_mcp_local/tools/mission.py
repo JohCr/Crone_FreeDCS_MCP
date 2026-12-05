@@ -1,4 +1,4 @@
-"""Missionsweite Einstellungen: Briefing, Zeit, Wetter, Optionen, Flugplätze, Bilder, Kneeboards, Ressourcen."""
+"""Mission-wide settings: briefing, time, weather, options, airfields, pictures, kneeboards, resources."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from .read import _airport
 def set_briefing(mission_id: str, description: str | None = None, blue_task: str | None = None,
                  red_task: str | None = None, neutral_task: str | None = None,
                  sortie: str | None = None) -> dict[str, str]:
-    """Briefing-Texte setzen (nur übergebene Felder)."""
+    """Set briefing texts (only the fields passed)."""
     m = touch(mission_id)
     if description is not None:
         m.set_description_text(description)
@@ -37,7 +37,7 @@ def set_briefing(mission_id: str, description: str | None = None, blue_task: str
 
 @mcp.tool()
 def set_start_time(mission_id: str, start: str) -> dict[str, str]:
-    """Startdatum und -zeit (Ortszeit der Mission), ISO-Format, z. B. '2024-06-21T05:30:00'."""
+    """Start date and time (mission local time), ISO format, e.g. '2024-06-21T05:30:00'."""
     m = touch(mission_id)
     t = dt.datetime.fromisoformat(start)
     m.start_time = t.replace(tzinfo=m.start_time.tzinfo) if t.tzinfo is None else t
@@ -59,7 +59,7 @@ def _weather_dict(w: Weather) -> dict[str, Any]:
 
 @mcp.tool()
 def list_weather_presets() -> dict[str, Any]:
-    """Wetter-Presets des Mission Editors (aus deiner Installation) und Wolken-Presets von pydcs."""
+    """Mission Editor weather presets (from your installation) and pydcs cloud presets."""
     from dcs.cloud_presets import Clouds
     return {"weather_presets": list(ed_data.weather_presets()),
             "cloud_presets": [c.value.name for c in Clouds]}
@@ -74,10 +74,10 @@ def set_weather(mission_id: str, preset: str | None = None, temperature_c: float
                 precipitation: str | None = None, fog: bool | None = None, fog_thickness_m: int | None = None,
                 fog_visibility_m: int | None = None, dust: bool | None = None,
                 dust_density: int | None = None) -> dict[str, Any]:
-    """Wetter setzen. preset = Mission-Editor-Preset (list_weather_presets), danach Einzelwerte.
+    """Set the weather. preset = Mission Editor preset (list_weather_presets), then individual values.
 
-    Wind als {"speed": m/s, "dir": Grad (woher)}. precipitation: None_, Rain, Thunderstorm.
-    cloud_preset z. B. 'Preset4' (dynamische Wolken), dann cloud_base_m im erlaubten Bereich.
+    Wind as {"speed": m/s, "dir": degrees (from)}. precipitation: None_, Rain, Thunderstorm.
+    cloud_preset e.g. 'Preset4' (dynamic clouds), then cloud_base_m within the allowed range.
     """
     m = touch(mission_id)
     w = m.weather
@@ -121,7 +121,7 @@ _OPTION_KEYS = {k: k for k in vars(ForcedOptions()).keys() if k != "unknown_opti
 
 @mcp.tool()
 def get_mission_options(mission_id: str) -> dict[str, Any]:
-    """Erzwungene Optionen (forcedOptions): Labels, externe Ansichten, Unverwundbar usw. None = nicht erzwungen."""
+    """Forced options (forcedOptions): labels, external views, invulnerability etc. None = not forced."""
     f = mission(mission_id).forced_options
     out = {}
     for k in _OPTION_KEYS:
@@ -137,9 +137,9 @@ def get_mission_options(mission_id: str) -> dict[str, Any]:
 
 @mcp.tool()
 def set_mission_options(mission_id: str, options: dict[str, Any]) -> dict[str, Any]:
-    """Erzwungene Optionen setzen, z. B. {"labels": "Full", "external_views": false, "immortal": false}.
+    """Set forced options, e.g. {"labels": "Full", "external_views": false, "immortal": false}.
 
-    Wert null hebt das Erzwingen auf. Schlüssel siehe get_mission_options.
+    A null value lifts the forcing. For keys see get_mission_options.
     """
     m = touch(mission_id)
     f = m.forced_options
@@ -147,7 +147,7 @@ def set_mission_options(mission_id: str, options: dict[str, Any]) -> dict[str, A
              "civil_traffic": ForcedOptions.CivilTraffic, "geffect": ForcedOptions.GEffect}
     for k, v in options.items():
         if k not in _OPTION_KEYS:
-            raise ValueError(f"Option '{k}' unbekannt: {sorted(_OPTION_KEYS)}")
+            raise ValueError(f"Unknown option '{k}': {sorted(_OPTION_KEYS)}")
         if k in enums and isinstance(v, str):
             v = next((e for e in enums[k] if e.name.lower() == v.lower()), None) or enums[k](v)
         setattr(f, k, v)
@@ -156,7 +156,7 @@ def set_mission_options(mission_id: str, options: dict[str, Any]) -> dict[str, A
 
 @mcp.tool()
 def set_airbase_coalition(mission_id: str, airfield: str, coalition: str) -> dict[str, str]:
-    """Flugplatz einer Seite zuordnen: blue, red, neutral."""
+    """Assign an airfield to a side: blue, red, neutral."""
     m = touch(mission_id)
     a = _airport(m, airfield)
     a.set_coalition({"neutrals": "NEUTRAL", "neutral": "NEUTRAL"}.get(coalition.lower(), coalition.upper()))
@@ -164,18 +164,18 @@ def set_airbase_coalition(mission_id: str, airfield: str, coalition: str) -> dic
 
 
 # --------------------------------------------------------------------------- #
-# Dateien in der .miz: Bilder, Kneeboards, Ressourcen
+# Files inside the .miz: pictures, kneeboards, resources
 # --------------------------------------------------------------------------- #
 def _check_file(path: str) -> str:
     p = os.path.abspath(os.path.expandvars(path))
     if not os.path.isfile(p):
-        raise ValueError(f"Datei '{p}' gibt es nicht.")
+        raise ValueError(f"File '{p}' does not exist.")
     return p
 
 
 @mcp.tool()
 def add_briefing_picture(mission_id: str, coalition: str, image_path: str) -> dict[str, Any]:
-    """Briefing-Bild (jpg/png) für eine Seite anhängen."""
+    """Attach a briefing picture (jpg/png) for one side."""
     m = touch(mission_id)
     p = _check_file(image_path)
     side = coalition.lower()
@@ -189,7 +189,7 @@ def _pictures(m) -> dict[str, list]:
 
 @mcp.tool()
 def remove_briefing_picture(mission_id: str, coalition: str, index: int) -> dict[str, Any]:
-    """Briefing-Bild einer Seite entfernen (Index ab 0)."""
+    """Remove a briefing picture of one side (index from 0)."""
     m = touch(mission_id)
     lst = _pictures(m)[coalition.lower().rstrip("s")]
     key = lst.pop(index)
@@ -198,7 +198,7 @@ def remove_briefing_picture(mission_id: str, coalition: str, index: int) -> dict
 
 @mcp.tool()
 def set_briefing_pictures(mission_id: str, coalition: str, image_paths: list[str]) -> dict[str, Any]:
-    """Alle Briefing-Bilder einer Seite ersetzen (Reihenfolge = Anzeige)."""
+    """Replace all briefing pictures of one side (order = display order)."""
     m = touch(mission_id)
     lst = _pictures(m)[coalition.lower().rstrip("s")]
     lst.clear()
@@ -208,7 +208,7 @@ def set_briefing_pictures(mission_id: str, coalition: str, image_paths: list[str
 
 @mcp.tool()
 def add_kneeboard_image(mission_id: str, image_path: str) -> dict[str, Any]:
-    """Kneeboard-Seite für alle Flugzeuge (KNEEBOARD/IMAGES in der .miz)."""
+    """Kneeboard page for all aircraft (KNEEBOARD/IMAGES in the .miz)."""
     s = session(mission_id)
     p = _check_file(image_path)
     arc = f"KNEEBOARD/IMAGES/{Path(p).name}"
@@ -220,7 +220,7 @@ def add_kneeboard_image(mission_id: str, image_path: str) -> dict[str, Any]:
 
 @mcp.tool()
 def add_aircraft_kneeboard(mission_id: str, aircraft_type: str, image_path: str) -> dict[str, Any]:
-    """Kneeboard-Seite nur für einen Flugzeugtyp (gilt für alle Maschinen dieses Typs, beide Seiten)."""
+    """Kneeboard page for one aircraft type only (applies to all aircraft of that type, both sides)."""
     s = session(mission_id)
     p = _check_file(image_path)
     try:
@@ -245,7 +245,7 @@ def _zip_entries(s) -> list[str]:
 
 @mcp.tool()
 def list_kneeboards(mission_id: str) -> list[str]:
-    """Kneeboard-Seiten der Mission (aus der Datei und neu hinzugefügte)."""
+    """Kneeboard pages of the mission (from the file and newly added)."""
     s = session(mission_id)
     names = {n for n in _zip_entries(s) if n.upper().startswith("KNEEBOARD/")} | {
         n for n in s.extra_files if n.upper().startswith("KNEEBOARD/")}
@@ -255,7 +255,7 @@ def list_kneeboards(mission_id: str) -> list[str]:
 
 @mcp.tool()
 def remove_kneeboard(mission_id: str, entry: str) -> dict[str, str]:
-    """Kneeboard-Seite entfernen (Pfad wie in list_kneeboards)."""
+    """Remove a kneeboard page (path as in list_kneeboards)."""
     s = session(mission_id)
     s.extra_files.pop(entry, None)
     s.removed_files.add(entry)
@@ -265,7 +265,7 @@ def remove_kneeboard(mission_id: str, entry: str) -> dict[str, str]:
 
 @mcp.tool()
 def list_resources(mission_id: str) -> list[dict[str, Any]]:
-    """Eingebettete Dateien (Skripte, Sounds, Bilder) mit Ressourcen-Schlüssel und alle Einträge der .miz."""
+    """Embedded files (scripts, sounds, pictures) with resource key, plus all entries of the .miz."""
     s = session(mission_id)
     files = s.mission.map_resource.files.get("DEFAULT", {})
     res = [{"resource_key": k, "file": os.path.basename(v)} for k, v in files.items()]
@@ -276,7 +276,7 @@ def list_resources(mission_id: str) -> list[dict[str, Any]]:
 
 @mcp.tool()
 def add_resource(mission_id: str, file_path: str) -> dict[str, str]:
-    """Datei (Lua-Skript, Sound, Bild) einbetten. Den resource_key nutzen z. B. DoScriptFile oder Sound-Aktionen."""
+    """Embed a file (Lua script, sound, picture). Use the resource_key e.g. in DoScriptFile or sound actions."""
     m = touch(mission_id)
     key = m.map_resource.add_resource_file(_check_file(file_path))
     return {"resource_key": key.key, "file": os.path.basename(file_path)}
@@ -284,10 +284,10 @@ def add_resource(mission_id: str, file_path: str) -> dict[str, str]:
 
 @mcp.tool()
 def remove_resource(mission_id: str, resource_key: str) -> dict[str, str]:
-    """Eingebettete Datei per Ressourcen-Schlüssel entfernen (Verweise darauf meldet validate nicht)."""
+    """Remove an embedded file by resource key (validate does not report references to it)."""
     m = touch(mission_id)
     files = m.map_resource.files.get("DEFAULT", {})
     if resource_key not in files:
-        raise ValueError(f"'{resource_key}' nicht gefunden: {list(files)}")
+        raise ValueError(f"'{resource_key}' not found: {list(files)}")
     del files[resource_key]
     return {"removed": resource_key}

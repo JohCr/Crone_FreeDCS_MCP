@@ -2,7 +2,7 @@
   "mcpServers": {
     "dcs-local": {
       "command": "uv",
-      "args": ["--directory", "C:\Pfad\zu\Crone_FreeDCS_MCP", "run", "dcs-mcp-local"]
+      "args": ["--directory", "C:\\path\\to\\Crone_FreeDCS_MCP", "run", "dcs-mcp-local"]
     }
   }
 }

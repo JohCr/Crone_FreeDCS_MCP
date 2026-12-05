@@ -1,6 +1,6 @@
-"""Öffnet eine vorhandene .miz, speichert sie unverändert als Kopie und zählt Schlüssel, die verloren gingen.
+"""Opens an existing .miz, saves it unchanged as a copy and counts keys that got lost.
 
-Aufruf: uv run python tests/roundtrip.py <pfad.miz> [...]   (die Originale werden nie überschrieben)
+Usage: uv run python tests/roundtrip.py <path.miz> [...]   (the originals are never overwritten)
 """
 import sys
 import zipfile
@@ -14,7 +14,7 @@ OUT = Path(__file__).resolve().parent / "out"
 
 
 def by_name(d):
-    """Länderlisten nach Namen statt Index vergleichen (pydcs schreibt alle Länder, sortiert)."""
+    """Compare country lists by name instead of index (pydcs writes all countries, sorted)."""
     if isinstance(d, dict) and d and all(isinstance(v, dict) and "name" in v and "id" in v for v in d.values()):
         return {v["name"]: v for v in d.values()}
     return d

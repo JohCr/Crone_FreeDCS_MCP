@@ -1,4 +1,4 @@
-"""Prüfungen vor dem Speichern: validate (schnell) und mission_report (ausführlich)."""
+"""Checks before saving: validate (fast) and mission_report (detailed)."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ _RECEPTACLE = {"F-16C_50", "F-16A", "F-16C bl.52d", "F-15C", "F-15E", "F-15ESE",
 
 
 def _refs(obj) -> list[tuple[str, Any]]:
-    """Alle (schlüssel, wert)-Paare einer Bedingung/Aktion als Dict."""
+    """All (key, value) pairs of a condition/action as a dict."""
     d = obj.dict() if hasattr(obj, "dict") else {}
     return list(d.items())
 
@@ -41,37 +41,37 @@ def _checks(m) -> tuple[list[dict], list[dict]]:
     gnames = Counter(str(g.name) for *_r, g in groups)
     for n, c in gnames.items():
         if c > 1:
-            err("duplicate_group_name", f"Gruppenname '{n}' kommt {c}x vor.")
+            err("duplicate_group_name", f"Group name '{n}' occurs {c}x.")
     unames = Counter(str(u.name) for *_r, g in groups for u in g.units)
     for n, c in unames.items():
         if c > 1:
-            err("duplicate_unit_name", f"Einheitenname '{n}' kommt {c}x vor.")
+            err("duplicate_unit_name", f"Unit name '{n}' occurs {c}x.")
     zone_names = Counter(z.name for z in m.triggers.zones())
     for n, c in zone_names.items():
         if c > 1:
-            warn("duplicate_zone_name", f"Zone '{n}' kommt {c}x vor; der Editor benennt die übrigen um.")
+            warn("duplicate_zone_name", f"Zone '{n}' occurs {c}x; the editor renames the others.")
 
     group_ids = {g.id for *_r, g in groups}
     unit_ids = {u.id for *_r, g in groups for u in g.units}
     zone_ids = {z.id for z in m.triggers.zones()}
 
-    # Platzierung: Boden/Statics nicht im Wasser, Schiffe nicht an Land
+    # Placement: ground units/statics not in water, ships not on land
     for side, c, cat, g in groups:
         for u in g.units[:8]:
             if cat in ("vehicle", "static", "ship"):
                 s = sample(th, u.position)
                 if cat == "ship" and not s["is_water"]:
-                    err("ship_on_land", f"Schiff {u.name} steht an Land.", group=str(g.name), **point_out(u.position))
+                    err("ship_on_land", f"Ship {u.name} is on land.", group=str(g.name), **point_out(u.position))
                 elif cat in ("vehicle", "static") and s["is_water"] and "FARP" not in u.type:
-                    warn("unit_in_water", f"{u.name} ({u.type}) steht laut {s['source']} im Wasser.",
+                    warn("unit_in_water", f"{u.name} ({u.type}) is in water according to {s['source']}.",
                          group=str(g.name), **point_out(u.position))
             if cat in ("plane", "helicopter") and g.points and g.points[0].type == "Turning Point":
                 s = sample(th, u.position)
                 if s.get("available") and u.alt < s["elevation_m"] + 50:
-                    err("air_start_below_terrain", f"{u.name} startet in {u.alt} m, Gelände {s['elevation_m']} m.",
+                    err("air_start_below_terrain", f"{u.name} starts at {u.alt} m, terrain is {s['elevation_m']} m.",
                         group=str(g.name))
 
-    # Flüge
+    # Flights
     tacans: dict[tuple, list[str]] = defaultdict(list)
     freqs: dict[float, list[str]] = defaultdict(list)
     for side, c, cat, g in groups:
@@ -80,14 +80,14 @@ def _checks(m) -> tuple[list[dict], list[dict]]:
         u0 = g.units[0]
         human = u0.skill in (dunit.Skill.Client, dunit.Skill.Player)
         if not g.points:
-            err("no_waypoints", f"Flug {g.name} hat keinen Wegpunkt 0.")
+            err("no_waypoints", f"Flight {g.name} has no waypoint 0.")
             continue
         if len(g.points) == 1 and not human and g.task not in ("Nothing",):
-            warn("single_waypoint", f"KI-Flug {g.name} ({g.task}) hat nur Wegpunkt 0 – er fliegt nirgendwohin.")
+            warn("single_waypoint", f"AI flight {g.name} ({g.task}) only has waypoint 0 – it flies nowhere.")
         if g.task in ("CAS", "SEAD", "Ground Attack", "Pinpoint strike", "Antiship Strike", "Runway Attack",
                       "CAP", "Intercept", "Fighter Sweep", "Escort") and not any(u.pylons for u in g.units) \
                 and not human:
-            warn("unarmed_combat_flight", f"KI-Flug {g.name} ({g.task}) ist unbewaffnet.")
+            warn("unarmed_combat_flight", f"AI flight {g.name} ({g.task}) is unarmed.")
         for p in g.points:
             for t in p.tasks:
                 td = t.dict()
@@ -99,43 +99,43 @@ def _checks(m) -> tuple[list[dict], list[dict]]:
                 for key in ("groupId",):
                     gid = (prm.get(key) if isinstance(prm, dict) else None)
                     if gid is not None and gid not in group_ids:
-                        warn("task_missing_group", f"Task {td.get('id')} in {g.name} zeigt auf Gruppe {gid}, "
-                                                   f"die es nicht gibt.")
+                        warn("task_missing_group", f"Task {td.get('id')} in {g.name} points to group {gid}, "
+                                                   f"which does not exist.")
                 for key in ("unitId",):
                     uid = (prm.get(key) if isinstance(prm, dict) else None)
                     if uid is not None and uid not in unit_ids:
-                        warn("task_missing_unit", f"Task {td.get('id')} in {g.name} zeigt auf Einheit {uid}.")
+                        warn("task_missing_unit", f"Task {td.get('id')} in {g.name} points to unit {uid}.")
             if getattr(p, "link_unit", None) and p.link_unit not in unit_ids:
-                warn("waypoint_missing_unit", f"Wegpunkt von {g.name} ist an Einheit {p.link_unit} gebunden, "
-                                              f"die fehlt.")
+                warn("waypoint_missing_unit", f"Waypoint of {g.name} is linked to unit {p.link_unit}, "
+                                              f"which is missing.")
         if g.task in ("Refueling", "AWACS"):
             freqs[g.frequency].append(str(g.name))
         if human and getattr(g, "frequency", None):
             rf = getattr(u0.unit_type, "radio_frequency", None)
             if not g.frequency or g.frequency <= 0:
-                err("invalid_frequency", f"Client-Flug {g.name} hat keine gültige Frequenz.")
+                err("invalid_frequency", f"Client flight {g.name} has no valid frequency.")
             elif rf and g.frequency > 400:
-                err("invalid_frequency", f"Client-Flug {g.name}: {g.frequency} MHz ist zu hoch.")
+                err("invalid_frequency", f"Client flight {g.name}: {g.frequency} MHz is too high.")
     for key, names in tacans.items():
         if len(names) > 1:
-            warn("tacan_clash", f"TACAN {key[0]}{key[1]} von mehreren Flügen genutzt: {names}")
+            warn("tacan_clash", f"TACAN {key[0]}{key[1]} used by several flights: {names}")
     for f, names in freqs.items():
         if len(names) > 1:
-            warn("support_frequency_clash", f"{f} MHz von mehreren Unterstützern genutzt: {names}")
+            warn("support_frequency_clash", f"{f} MHz used by several support flights: {names}")
 
-    # Luftbetankung: passt das Betankungssystem? (handgepflegte, nicht vollständige Typlisten)
+    # Air refueling: does the refueling system match? (hand-maintained, incomplete type lists)
     tankers = {u.type for side, c, cat, g in groups if cat == "plane" and g.task == "Refueling" for u in g.units}
     has_drogue = bool(tankers & _DROGUE_TANKERS)
     has_boom = bool(tankers & _BOOM_TANKERS)
     probe = sorted({str(g.name) for side, c, cat, g in groups if cat == "plane" and g.units[0].type in _PROBE})
     boom = sorted({str(g.name) for side, c, cat, g in groups if cat == "plane" and g.units[0].type in _RECEPTACLE})
     if probe and not has_drogue:
-        warn("no_drogue_tanker", f"Sonden-Flugzeuge {probe} haben keinen Korb-Tanker (KC135MPRS, KC130, "
-                                 f"S-3B Tanker, IL-78M) – falls sie tanken sollen.")
+        warn("no_drogue_tanker", f"Probe aircraft {probe} have no drogue tanker (KC135MPRS, KC130, "
+                                 f"S-3B Tanker, IL-78M) – in case they are meant to refuel.")
     if boom and tankers and not has_boom:
-        warn("no_boom_tanker", f"Boom-Flugzeuge {boom} haben keinen Boom-Tanker (KC-135, KC10Extender).")
+        warn("no_boom_tanker", f"Boom aircraft {boom} have no boom tanker (KC-135, KC10Extender).")
 
-    # Parkplätze doppelt belegt
+    # Parking spots used twice
     used: dict[tuple, list[str]] = defaultdict(list)
     for side, c, cat, g in groups:
         if cat in ("plane", "helicopter") and g.points and getattr(g.points[0], "airdrome_id", None):
@@ -144,9 +144,9 @@ def _checks(m) -> tuple[list[dict], list[dict]]:
                     used[(g.points[0].airdrome_id, u.parking)].append(str(u.name))
     for (ap, slot), names in used.items():
         if len(names) > 1:
-            err("parking_clash", f"Parkplatz {slot} auf Flugplatz {ap} mehrfach belegt: {names}")
+            err("parking_clash", f"Parking spot {slot} at airfield {ap} is used more than once: {names}")
 
-    # FARP-Kapazität
+    # FARP capacity
     farps = {}
     for side, c, cat, g in groups:
         if cat == "static":
@@ -160,35 +160,35 @@ def _checks(m) -> tuple[list[dict], list[dict]]:
     for fid, n in at_farp.items():
         name, pads = farps[fid]
         if n > pads:
-            err("farp_over_capacity", f"FARP {name} hat {pads} Pads, aber {n} Luftfahrzeuge.")
+            err("farp_over_capacity", f"FARP {name} has {pads} pads but {n} aircraft.")
 
-    # Trigger und Goals: Verweise
+    # Triggers and goals: references
     def check_refs(where, items):
         for it in items:
             for k, v in _refs(it):
                 if k in ("unit",) and isinstance(v, int) and v not in unit_ids:
-                    warn("trigger_missing_unit", f"{where}: {it.dict().get('predicate')} -> Einheit {v} fehlt.")
+                    warn("trigger_missing_unit", f"{where}: {it.dict().get('predicate')} -> unit {v} missing.")
                 if k in ("group",) and isinstance(v, int) and v not in group_ids:
-                    warn("trigger_missing_group", f"{where}: {it.dict().get('predicate')} -> Gruppe {v} fehlt.")
+                    warn("trigger_missing_group", f"{where}: {it.dict().get('predicate')} -> group {v} missing.")
                 if k in ("zone",) and isinstance(v, int) and v not in zone_ids:
-                    warn("trigger_missing_zone", f"{where}: {it.dict().get('predicate')} -> Zone {v} fehlt.")
+                    warn("trigger_missing_zone", f"{where}: {it.dict().get('predicate')} -> zone {v} missing.")
     for i, t in enumerate(m.triggerrules.triggers):
         check_refs(f"Trigger {i} '{t.comment}'", list(t.rules) + list(t.actions))
         if t.rules and t.rules[-1].dict().get("predicate") == "or":
-            warn("trigger_ends_with_or", f"Trigger {i} '{t.comment}' endet mit ODER.")
+            warn("trigger_ends_with_or", f"Trigger {i} '{t.comment}' ends with OR.")
     for side, lst in m.goals.goals.items():
         for i, gl in enumerate(lst):
             check_refs(f"Goal {side}[{i}] '{gl.comment}'", gl.rules)
             if any(r.dict().get("predicate") == "or" for r in gl.rules):
-                warn("goal_with_or", f"Goal {side}[{i}] enthält ODER, das der Editor nicht bauen kann.")
+                warn("goal_with_or", f"Goal {side}[{i}] contains OR, which the editor cannot build.")
     return errors, warnings
 
 
 @mcp.tool()
 def validate(mission_id: str) -> dict[str, Any]:
-    """Schnelle Prüfung: doppelte Namen, Schiffe an Land, Einheiten im Wasser, Luftstart unter Gelände,
-    doppelt belegte Parkplätze, FARP-Kapazität, Client-Frequenzen, TACAN-/Frequenz-Konflikte,
-    Verweise in Tasks/Triggern/Goals auf fehlende Gruppen, Einheiten, Zonen."""
+    """Quick check: duplicate names, ships on land, units in water, air starts below terrain,
+    parking spots used twice, FARP capacity, client frequencies, TACAN/frequency clashes,
+    references in tasks/triggers/goals to missing groups, units, zones."""
     m = mission(mission_id)
     errors, warnings = _checks(m)
     groups = list(iter_groups(m))
@@ -198,8 +198,8 @@ def validate(mission_id: str) -> dict[str, Any]:
 
 @mcp.tool()
 def mission_report(mission_id: str) -> dict[str, Any]:
-    """Ausführlicher Bericht vor dem Speichern: validate plus Übersicht je Flug (Start, Rolle, Bewaffnung,
-    Route, Funk) und je Seite, damit sich prüfen lässt, ob die Mission dem Wunsch entspricht."""
+    """Detailed report before saving: validate plus an overview per flight (start, role, weapons,
+    route, radio) and per side, so you can check whether the mission matches what was asked for."""
     from .read import get_route, summarize_mission
     m = mission(mission_id)
     v = validate(mission_id)

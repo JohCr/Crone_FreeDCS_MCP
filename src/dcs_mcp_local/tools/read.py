@@ -1,4 +1,4 @@
-"""Lesende Tools: Überblick, Gruppen, Einheiten, Routen, Flugplätze, Funkfeuer."""
+"""Read-only tools: overview, groups, units, routes, airfields, beacons."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from ..core import (find_group, find_unit, group_dict, iter_groups, jsonable, mc
 
 @mcp.tool()
 def summarize_mission(mission_id: str) -> dict[str, Any]:
-    """Kurzüberblick: Karte, Startzeit, Briefing-Anfang, Gruppen je Seite/Kategorie, Zonen, Trigger, Wetter."""
+    """Short overview: map, start time, start of the briefing, groups per side/category, zones, triggers, weather."""
     m = mission(mission_id)
     counts: dict[str, dict[str, int]] = {}
     for side, _c, cat, _g in iter_groups(m):
@@ -37,7 +37,7 @@ def summarize_mission(mission_id: str) -> dict[str, Any]:
 
 @mcp.tool()
 def get_mission_info(mission_id: str) -> dict[str, Any]:
-    """Ausführliche Missionsdaten: Koalitionen mit Ländern, Briefing komplett, Bullseye, Optionen, Ressourcen."""
+    """Detailed mission data: coalitions with countries, full briefing, bullseye, options, resources."""
     m = mission(mission_id)
     coal = {side: sorted(c.name for c in co.countries.values()) for side, co in m.coalition.items()}
     bulls = {}
@@ -62,7 +62,7 @@ def get_mission_info(mission_id: str) -> dict[str, Any]:
 @mcp.tool()
 def list_groups(mission_id: str, coalition: str | None = None, category: str | None = None,
                 with_units: bool = False) -> list[dict[str, Any]]:
-    """Gruppen auflisten, optional nach Seite (blue/red/neutrals) und Kategorie filtern."""
+    """List groups, optionally filtered by side (blue/red/neutrals) and category."""
     m = mission(mission_id)
     return [group_dict(s, c, cat, g, full=with_units) for s, c, cat, g in iter_groups(m)
             if (coalition is None or s == coalition) and (category is None or cat == category)]
@@ -70,7 +70,7 @@ def list_groups(mission_id: str, coalition: str | None = None, category: str | N
 
 @mcp.tool()
 def get_group(mission_id: str, group_name: str) -> dict[str, Any]:
-    """Eine Gruppe vollständig: Einheiten, Task, Funk, Wegpunkte."""
+    """One group in full: units, task, radio, waypoints."""
     m = mission(mission_id)
     s, c, cat, g = find_group(m, group_name)
     d = group_dict(s, c, cat, g, full=True)
@@ -81,7 +81,7 @@ def get_group(mission_id: str, group_name: str) -> dict[str, Any]:
 
 @mcp.tool()
 def get_unit(mission_id: str, unit_name: str) -> dict[str, Any]:
-    """Eine Einheit mit Position, Skill, Lackierung, Pylonen, Callsign."""
+    """One unit with position, skill, livery, pylons, callsign."""
     m = mission(mission_id)
     s, c, cat, g, u = find_unit(m, unit_name)
     d = unit_dict(u, cat)
@@ -97,7 +97,7 @@ def get_unit(mission_id: str, unit_name: str) -> dict[str, Any]:
 
 @mcp.tool()
 def find_groups_by_name(mission_id: str, contains: str) -> list[dict[str, Any]]:
-    """Gruppen, deren Name den Text enthält (Groß/klein egal)."""
+    """Groups whose name contains the text (case-insensitive)."""
     m = mission(mission_id)
     return [group_dict(s, c, cat, g, full=False) for s, c, cat, g in iter_groups(m)
             if contains.lower() in str(g.name).lower()]
@@ -106,7 +106,7 @@ def find_groups_by_name(mission_id: str, contains: str) -> list[dict[str, Any]]:
 @mcp.tool()
 def find_groups_near(mission_id: str, position: dict, radius_km: float = 20,
                      coalition: str | None = None) -> list[dict[str, Any]]:
-    """Gruppen, deren erste Einheit im Umkreis liegt, nach Entfernung sortiert."""
+    """Groups whose first unit is within the radius, sorted by distance."""
     m = mission(mission_id)
     p = to_point(m, position)
     out = []
@@ -140,11 +140,11 @@ def _wp_dict(i: int, p) -> dict[str, Any]:
 
 @mcp.tool()
 def get_route(mission_id: str, group_name: str) -> list[dict[str, Any]]:
-    """Wegpunkte einer Gruppe mit Höhe, Geschwindigkeit, Typ und Tasks (Index ab 0)."""
+    """Waypoints of a group with altitude, speed, type and tasks (index from 0)."""
     m = mission(mission_id)
     _s, _c, cat, g = find_group(m, group_name)
     if not hasattr(g, "points"):
-        raise ValueError(f"{cat}-Gruppen haben keine Route.")
+        raise ValueError(f"{cat} groups have no route.")
     route = [_wp_dict(i, p) for i, p in enumerate(g.points)]
     for a, b in zip(route, route[1:]):
         dx, dy = b["x"] - a["x"], b["y"] - a["y"]
@@ -156,7 +156,7 @@ def get_route(mission_id: str, group_name: str) -> list[dict[str, Any]]:
 @mcp.tool()
 def list_unit_types(category: str, contains: str | None = None, flyable_only: bool = False,
                     limit: int = 300) -> list[dict[str, Any]]:
-    """Bekannte Typ-IDs: plane, helicopter, vehicle, ship, static. Mit Standard-Task bei Flugzeugen."""
+    """Known type IDs: plane, helicopter, vehicle, ship, static. With the default task for aircraft."""
     table = unit_maps()[category]
     out = []
     for tid, t in sorted(table.items()):
@@ -178,7 +178,7 @@ def list_unit_types(category: str, contains: str | None = None, flyable_only: bo
 
 @mcp.tool()
 def list_airfields(mission_id: str, contains: str | None = None) -> list[dict[str, Any]]:
-    """Flugplätze der Karte mit Koalition, Pisten, Parkplatzzahl, TACAN und ATC-Frequenzen."""
+    """Airfields of the map with coalition, runways, parking spot count, TACAN and ATC frequencies."""
     m = mission(mission_id)
     out = []
     for a in m.terrain.airport_list():
@@ -201,13 +201,13 @@ def _airport(m, airfield: str | int):
     hits = [a.name for a in m.terrain.airport_list() if str(airfield).lower() in a.name.lower()]
     if len(hits) == 1:
         return next(a for a in m.terrain.airport_list() if a.name == hits[0])
-    raise ValueError(f"Flugplatz '{airfield}' nicht gefunden. Ähnlich: {hits[:10]}")
+    raise ValueError(f"Airfield '{airfield}' not found. Similar: {hits[:10]}")
 
 
 @mcp.tool()
 def list_parking_spots(mission_id: str, airfield: str, aircraft_type: str | None = None,
                        free_only: bool = False) -> list[dict[str, Any]]:
-    """Parkplätze eines Flugplatzes; mit aircraft_type nur passende, mit free_only nur freie."""
+    """Parking spots of an airfield; with aircraft_type only matching ones, with free_only only free ones."""
     from ..core import unit_type
     m = mission(mission_id)
     a = _airport(m, airfield)
@@ -229,7 +229,7 @@ def list_parking_spots(mission_id: str, airfield: str, aircraft_type: str | None
 
 @mcp.tool()
 def list_runways(mission_id: str, airfield: str) -> list[dict[str, Any]]:
-    """Pisten eines Flugplatzes mit Kursen und zugehörigen Funkfeuern."""
+    """Runways of an airfield with headings and associated beacons."""
     m = mission(mission_id)
     a = _airport(m, airfield)
     return [{"id": r.id, "name": r.name, "main": r.main.name, "main_heading": r.main.heading,
@@ -239,7 +239,7 @@ def list_runways(mission_id: str, airfield: str) -> list[dict[str, Any]]:
 
 @mcp.tool()
 def list_helipads(mission_id: str, coalition: str | None = None) -> list[dict[str, Any]]:
-    """FARPs, Helipads und Schiffe mit Landedeck in der Mission (Ziele für Hubschrauber-Starts)."""
+    """FARPs, helipads and ships with a landing deck in the mission (destinations for helicopter starts)."""
     m = mission(mission_id)
     out = []
     for s, c, cat, g in iter_groups(m):
@@ -259,7 +259,7 @@ def list_helipads(mission_id: str, coalition: str | None = None) -> list[dict[st
 
 @mcp.tool()
 def list_tacan_beacons(mission_id: str, contains: str | None = None) -> list[dict[str, Any]]:
-    """Funkfeuer der Karte (TACAN, VOR, NDB, ILS) aus der DCS-Installation."""
+    """Beacons of the map (TACAN, VOR, NDB, ILS) from the DCS installation."""
     m = mission(mission_id)
     out = []
     for b in ed_data.beacons(m.terrain.__class__.__name__):

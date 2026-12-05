@@ -1,9 +1,9 @@
-"""Gelände: Höhe, Oberflächentyp, Sichtlinie, Profile, Viewshed, freie Plätze.
+"""Terrain: elevation, surface type, line of sight, profiles, viewshed, clear spots.
 
-Datenquelle ist ein Raster, das DCS selbst erzeugt: build_terrain_export_miz baut eine Mission, die
-land.getHeight / land.getSurfaceType auf einem Gitter abtastet und in Saved Games schreibt;
-import_terrain_export macht daraus eine .npz-Kachel. Ohne Kachel gibt es nur is_water über eine
-grobe öffentliche Landmaske (global-land-mask, ~1 km).
+The data source is a grid that DCS produces itself: build_terrain_export_miz builds a mission that
+samples land.getHeight / land.getSurfaceType on a grid and writes it to Saved Games;
+import_terrain_export turns that into an .npz tile. Without a tile only is_water works, using a
+coarse public land mask (global-land-mask, ~1 km).
 """
 
 from __future__ import annotations
@@ -80,7 +80,7 @@ def sample(theater: str, p: mapping.Point) -> dict[str, Any]:
     t = _tile_at(theater, p.x, p.y)
     if t is None:
         return {"available": False, "is_water": _land_mask_water(p), "source": "global_land_mask (grob)",
-                "reason": f"Keine Geländekachel für {theater} an dieser Stelle (build_terrain_export_miz)."}
+                "reason": f"No terrain tile for {theater} at this location (build_terrain_export_miz)."}
     code = t.surface(p.x, p.y)
     return {"available": True, "elevation_m": round(t.height(p.x, p.y), 1), "surface_type": SURFACE.get(code, code),
             "surface_code": code, "is_water": code in (2, 3), "source": t.path.name}
@@ -91,7 +91,7 @@ def _theater_of(mission_id: str | None, theater: str | None):
         m = mission(mission_id)
         return m, m.terrain.__class__.__name__
     if not theater:
-        raise ValueError("mission_id oder theater angeben.")
+        raise ValueError("Give mission_id or theater.")
     cls = terrain_class(theater)
     return cls(), cls.__name__
 
@@ -102,7 +102,7 @@ def _pt(obj, pos):
 
 @mcp.tool()
 def sample_terrain(position: dict, theater: str | None = None, mission_id: str | None = None) -> dict[str, Any]:
-    """Höhe (m, bilinear) und Oberflächentyp (LAND, SHALLOW_WATER, WATER, ROAD, RUNWAY) an einem Punkt."""
+    """Elevation (m, bilinear) and surface type (LAND, SHALLOW_WATER, WATER, ROAD, RUNWAY) at a point."""
     obj, th = _theater_of(mission_id, theater)
     p = _pt(obj, position)
     return {**point_out(p), **sample(th, p)}
@@ -111,14 +111,14 @@ def sample_terrain(position: dict, theater: str | None = None, mission_id: str |
 @mcp.tool()
 def sample_terrain_batch(positions: list[dict], theater: str | None = None,
                          mission_id: str | None = None) -> list[dict[str, Any]]:
-    """sample_terrain für viele Punkte."""
+    """sample_terrain for many points."""
     obj, th = _theater_of(mission_id, theater)
     return [{**point_out(p), **sample(th, p)} for p in (_pt(obj, x) for x in positions)]
 
 
 @mcp.tool()
 def is_water(position: dict, theater: str | None = None, mission_id: str | None = None) -> dict[str, Any]:
-    """Liegt der Punkt auf Wasser? Nutzt die DCS-Kachel, sonst eine grobe Landmaske."""
+    """Is the point on water? Uses the DCS tile, otherwise a coarse land mask."""
     obj, th = _theater_of(mission_id, theater)
     p = _pt(obj, position)
     s = sample(th, p)
@@ -127,7 +127,7 @@ def is_water(position: dict, theater: str | None = None, mission_id: str | None 
 
 @mcp.tool()
 def is_water_batch(positions: list[dict], theater: str | None = None, mission_id: str | None = None) -> list[bool]:
-    """is_water für viele Punkte."""
+    """is_water for many points."""
     obj, th = _theater_of(mission_id, theater)
     return [sample(th, _pt(obj, x))["is_water"] for x in positions]
 
@@ -135,8 +135,8 @@ def is_water_batch(positions: list[dict], theater: str | None = None, mission_id
 def _need_tile(th: str, p: mapping.Point) -> Tile:
     t = _tile_at(th, p.x, p.y)
     if t is None:
-        raise ValueError(f"Keine Geländekachel für {th} an {point_out(p)}. Erst build_terrain_export_miz "
-                         f"in DCS laufen lassen, dann import_terrain_export.")
+        raise ValueError(f"No terrain tile for {th} at {point_out(p)}. Run build_terrain_export_miz "
+                         f"in DCS first, then import_terrain_export.")
     return t
 
 
@@ -150,7 +150,7 @@ def _line(a: mapping.Point, b: mapping.Point, step: float):
 
 @mcp.tool()
 def terrain_profile(mission_id: str, start: dict, end: dict, step_m: float = 200) -> dict[str, Any]:
-    """Höhenprofil entlang einer Linie (max. 2000 Stützpunkte)."""
+    """Elevation profile along a line (max. 2000 samples)."""
     m = mission(mission_id)
     th = m.terrain.__class__.__name__
     a, b = to_point(m, start), to_point(m, end)
@@ -164,7 +164,7 @@ def terrain_profile(mission_id: str, start: dict, end: dict, step_m: float = 200
 
 @mcp.tool()
 def terrain_stats(mission_id: str, center: dict, radius_m: float = 2000, step_m: float = 100) -> dict[str, Any]:
-    """Statistik in einem Kreis: Höhe min/max/mittel, Hangneigung, Anteil Wasser/Straße."""
+    """Statistics within a circle: elevation min/max/mean, slope, share of water/road."""
     m = mission(mission_id)
     th = m.terrain.__class__.__name__
     c = to_point(m, center)
@@ -182,7 +182,7 @@ def terrain_stats(mission_id: str, center: dict, radius_m: float = 2000, step_m:
             k = SURFACE.get(t.surface(x, y), "?")
             surf[k] = surf.get(k, 0) + 1
     if not hs:
-        raise ValueError("Kreis liegt außerhalb der Kachel.")
+        raise ValueError("Circle lies outside the tile.")
     n = sum(surf.values())
     gx = (t.height(c.x + step_m, c.y) - t.height(c.x - step_m, c.y)) / (2 * step_m)
     gy = (t.height(c.x, c.y + step_m) - t.height(c.x, c.y - step_m)) / (2 * step_m)
@@ -198,7 +198,7 @@ def _los(t: Tile, a: mapping.Point, ha: float, b: mapping.Point, hb: float, step
         if dist <= 0 or dist >= d:
             continue
         f = dist / d
-        ray = ha + (hb - ha) * f - (dist * (d - dist)) / (2 * 6371000 * 4 / 3)  # Erdkrümmung, k=4/3
+        ray = ha + (hb - ha) * f - (dist * (d - dist)) / (2 * 6371000 * 4 / 3)  # earth curvature, k=4/3
         g = t.height(p.x, p.y)
         if g > ray:
             blocked = {"distance_m": round(dist), "terrain_m": round(g, 1), "ray_m": round(ray, 1), **point_out(p)}
@@ -209,9 +209,9 @@ def _los(t: Tile, a: mapping.Point, ha: float, b: mapping.Point, hb: float, step
 @mcp.tool()
 def check_los(mission_id: str, a: dict, b: dict, a_height_agl_m: float = 2, b_height_agl_m: float = 2,
               b_altitude_msl_m: float | None = None, step_m: float = 50) -> dict[str, Any]:
-    """Sichtlinie zwischen zwei Punkten über blankem Gelände (Bäume/Gebäude nicht enthalten).
+    """Line of sight between two points over bare terrain (trees/buildings not included).
 
-    b_altitude_msl_m setzt die Höhe von b absolut (z. B. ein Flugzeug)."""
+    b_altitude_msl_m sets b's altitude as an absolute value (e.g. an aircraft)."""
     m = mission(mission_id)
     th = m.terrain.__class__.__name__
     pa, pb = to_point(m, a), to_point(m, b)
@@ -220,15 +220,15 @@ def check_los(mission_id: str, a: dict, b: dict, a_height_agl_m: float = 2, b_he
     hb = b_altitude_msl_m if b_altitude_msl_m is not None else t.height(pb.x, pb.y) + b_height_agl_m
     blocked = _los(t, pa, ha, pb, hb, step_m)
     return {"visible": blocked is None, "distance_m": round(pa.distance_to_point(pb)), "a_msl_m": round(ha, 1),
-            "b_msl_m": round(hb, 1), "blocked_at": blocked, "note": "nur Gelände, keine Bäume/Gebäude"}
+            "b_msl_m": round(hb, 1), "blocked_at": blocked, "note": "terrain only, no trees/buildings"}
 
 
 @mcp.tool()
 def viewshed(mission_id: str, observer: dict, radius_m: float = 20000, observer_agl_m: float = 10,
              target_agl_m: float = 0, rays: int = 72, step_m: float = 200) -> dict[str, Any]:
-    """Sichtbarkeitsfeld: in rays Richtungen, wie weit Ziele in target_agl_m Höhe sichtbar sind.
+    """Viewshed: in rays directions, how far targets at target_agl_m height are visible.
 
-    Für Radar gegen Tiefflieger target_agl_m z. B. 50.
+    For radar against low flyers, target_agl_m e.g. 50.
     """
     m = mission(mission_id)
     th = m.terrain.__class__.__name__
@@ -270,7 +270,7 @@ def _spiral(c: mapping.Point, max_r: float, step: float):
 
 @mcp.tool()
 def find_land_near(mission_id: str, position: dict, max_radius_m: float = 5000) -> dict[str, Any]:
-    """Nächster Landpunkt (kein Wasser) zu position."""
+    """Nearest land point (no water) to position."""
     m = mission(mission_id)
     th = m.terrain.__class__.__name__
     for p in _spiral(to_point(m, position), max_radius_m, 100):
@@ -281,7 +281,7 @@ def find_land_near(mission_id: str, position: dict, max_radius_m: float = 5000) 
 
 @mcp.tool()
 def find_road_near(mission_id: str, position: dict, max_radius_m: float = 3000) -> dict[str, Any]:
-    """Nächster Straßenpunkt (Oberflächentyp ROAD aus der Kachel)."""
+    """Nearest road point (surface type ROAD from the tile)."""
     m = mission(mission_id)
     th = m.terrain.__class__.__name__
     c = to_point(m, position)
@@ -295,7 +295,7 @@ def find_road_near(mission_id: str, position: dict, max_radius_m: float = 3000) 
 @mcp.tool()
 def find_clear_spot(mission_id: str, position: dict, max_radius_m: float = 3000, max_slope_deg: float = 8,
                     min_distance_to_units_m: float = 50) -> dict[str, Any]:
-    """Nächster ebener Landpunkt ohne Wasser/Straße/Piste und mit Abstand zu vorhandenen Einheiten."""
+    """Nearest flat land point without water/road/runway and with distance to existing units."""
     from ..core import iter_groups
     m = mission(mission_id)
     th = m.terrain.__class__.__name__
@@ -317,19 +317,19 @@ def find_clear_spot(mission_id: str, position: dict, max_radius_m: float = 3000,
 
 @mcp.tool()
 def scenery_obstruction(mission_id: str, position: dict) -> dict[str, Any]:
-    """Bäume/Gebäude an einem Punkt. Gibt es lokal nicht: DCS-Szenendaten sind verschlüsselt.
+    """Trees/buildings at a point. Not available locally: DCS scene data is encrypted.
 
-    Ersatz: clear_scene_objects_in_zone räumt eine Zone beim Missionsstart frei."""
-    return {"available": False, "reason": "Keine Szenendaten (Bäume/Gebäude) verfügbar; nur blankes Gelände."}
+    Alternative: clear_scene_objects_in_zone clears a zone at mission start."""
+    return {"available": False, "reason": "No scene data (trees/buildings) available; bare terrain only."}
 
 
 # --------------------------------------------------------------------------- #
-# Export aus DCS und Import
+# Export from DCS and import
 # --------------------------------------------------------------------------- #
 _EXPORT_LUA = r"""
 local THEATER, NAME, X0, Y0, STEP, NX, NY, ROWS = "%(theater)s", "%(name)s", %(x0)f, %(y0)f, %(step)f, %(nx)d, %(ny)d, %(rows)d
 if not io or not lfs then
-  trigger.action.outText("dcs-mcp-local: io/lfs fehlen. In Scripts\\MissionScripting.lua sanitizeModule('io') und sanitizeModule('lfs') auskommentieren, danach wieder aktivieren.", 120)
+  trigger.action.outText("dcs-mcp-local: io/lfs missing. In Scripts\\MissionScripting.lua comment out sanitizeModule('io') and sanitizeModule('lfs'), then re-enable them afterwards.", 120)
   return
 end
 local base = lfs.writedir() .. "dcs-mcp-local"
@@ -341,7 +341,7 @@ local function work(_, t)
   for _ = 1, ROWS do
     if row >= NX then
       f:close()
-      trigger.action.outText("dcs-mcp-local: Gelände-Export fertig (" .. NAME .. "). Mission beenden.", 120)
+      trigger.action.outText("dcs-mcp-local: terrain export finished (" .. NAME .. "). End the mission.", 120)
       return nil
     end
     local x = X0 + row * STEP
@@ -354,7 +354,7 @@ local function work(_, t)
     row = row + 1
   end
   if row %% (ROWS * 20) == 0 then
-    trigger.action.outText(string.format("dcs-mcp-local: Gelände-Export %%d%%%%", math.floor(row * 100 / NX)), 5, true)
+    trigger.action.outText(string.format("dcs-mcp-local: terrain export %%d%%%%", math.floor(row * 100 / NX)), 5, true)
   end
   return t + 0.02
 end
@@ -365,12 +365,12 @@ timer.scheduleFunction(work, nil, timer.getTime() + 2)
 @mcp.tool()
 def build_terrain_export_miz(theater: str, center: dict | None = None, radius_km: float = 100,
                              step_m: float = 200, name: str | None = None) -> dict[str, Any]:
-    """Mission bauen, die in DCS das Gelände um center (oder die ganze Karte) abtastet und exportiert.
+    """Build a mission that samples and exports the terrain around center (or the whole map) in DCS.
 
-    Ablauf: 1) In DCS\\Scripts\\MissionScripting.lua die Zeilen sanitizeModule('io') und
-    sanitizeModule('lfs') vorübergehend auskommentieren. 2) Die erzeugte Mission in DCS starten und
-    laufen lassen, bis 'Export fertig' erscheint. 3) Zeilen wieder aktivieren (Sicherheit!).
-    4) import_terrain_export aufrufen.
+    Steps: 1) In DCS\\Scripts\\MissionScripting.lua temporarily comment out the lines sanitizeModule('io') and
+    sanitizeModule('lfs'). 2) Start the generated mission in DCS and let it run
+    until 'terrain export finished' appears. 3) Re-enable the lines (security!).
+    4) Call import_terrain_export.
     """
     cls = terrain_class(theater)
     m = dcs.Mission(cls())
@@ -398,15 +398,15 @@ def build_terrain_export_miz(theater: str, center: dict | None = None, radius_km
     m.save(str(out))
     return {"mission": str(out), "samples": nx * ny, "grid": [nx, ny], "step_m": step_m,
             "export_file": str(_export_dir() / f"{name}.txt"),
-            "next": "MissionScripting.lua anpassen, Mission in DCS laufen lassen, danach import_terrain_export."}
+            "next": "Edit MissionScripting.lua, run the mission in DCS, then import_terrain_export."}
 
 
 @mcp.tool()
 def import_terrain_export(name: str | None = None) -> dict[str, Any]:
-    """Exportierte Rasterdateien aus Saved Games\\DCS\\dcs-mcp-local\\terrain-export in Kacheln umwandeln."""
+    """Convert exported grid files from Saved Games\\DCS\\dcs-mcp-local\\terrain-export into tiles."""
     files = sorted(_export_dir().glob(f"{name or '*'}.txt"))
     if not files:
-        raise ValueError(f"Keine Exportdateien in {_export_dir()}.")
+        raise ValueError(f"No export files in {_export_dir()}.")
     done = []
     for f in files:
         with f.open(encoding="utf-8") as fh:
@@ -421,7 +421,7 @@ def import_terrain_export(name: str | None = None) -> dict[str, Any]:
                 s[i] = [int(b) for _, b in vals]
                 rows += 1
         if rows < nx:
-            raise ValueError(f"{f.name}: nur {rows}/{nx} Zeilen – Export war noch nicht fertig.")
+            raise ValueError(f"{f.name}: only {rows}/{nx} rows – the export was not finished yet.")
         target = _tile_dir() / f"{f.stem}.npz"
         np.savez_compressed(target, x0=float(x0), y0=float(y0), step=float(step), height=h, surface=s)
         done.append({"tile": str(target), "theater": theater, "grid": [nx, ny]})
@@ -431,7 +431,7 @@ def import_terrain_export(name: str | None = None) -> dict[str, Any]:
 
 @mcp.tool()
 def list_terrain_tiles() -> list[dict[str, Any]]:
-    """Vorhandene Geländekacheln."""
+    """Available terrain tiles."""
     out = []
     for p in sorted(_tile_dir().glob("*.npz")):
         t = Tile(p)

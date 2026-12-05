@@ -1,4 +1,4 @@
-"""Roher Zugriff auf die Lua-Tabellen der Mission (Notausgang für alles, was kein eigenes Tool hat)."""
+"""Raw access to the mission's Lua tables (the escape hatch for anything without its own tool)."""
 
 from __future__ import annotations
 
@@ -25,8 +25,8 @@ def _current_tables(mission_id: str) -> dict[str, Any]:
 
 @mcp.tool()
 def get_raw_lua(mission_id: str, path: str, table: str = "mission", max_chars: int = 60000) -> Any:
-    """Wert an einem Pfad der Lua-Tabelle lesen, z. B. 'coalition.blue.country[1].plane.group[1]',
-    'weather.clouds', 'forcedOptions'. Lua-Tabellen beginnen bei 1. table: mission, options, warehouses."""
+    """Read the value at a path of the Lua table, e.g. 'coalition.blue.country[1].plane.group[1]',
+    'weather.clouds', 'forcedOptions'. Lua tables start at 1. table: mission, options, warehouses."""
     if table not in _TABLES:
         raise ValueError(f"table: {_TABLES}")
     root = _current_tables(mission_id)[table]
@@ -35,14 +35,14 @@ def get_raw_lua(mission_id: str, path: str, table: str = "mission", max_chars: i
     text = str(val)
     if len(text) > max_chars:
         return {"truncated": True, "chars": len(text), "keys": list(val)[:200] if isinstance(val, dict) else None,
-                "hint": "Tieferen Pfad angeben."}
+                "hint": "Give a deeper path."}
     return val
 
 
 @mcp.tool()
 def set_raw_lua(mission_id: str, path: str, value: Any, table: str = "mission") -> dict[str, Any]:
-    """Wert an einem Pfad setzen (null löscht den Schlüssel). Die Mission wird danach neu eingelesen,
-    damit alle anderen Tools den neuen Stand sehen. Vorsicht: ungültige Werte können die Mission brechen."""
+    """Set the value at a path (null deletes the key). The mission is re-read afterwards
+    so all other tools see the new state. Careful: invalid values can break the mission."""
     if table not in _TABLES:
         raise ValueError(f"table: {_TABLES}")
     parts = parse_path(path)
@@ -54,7 +54,7 @@ def set_raw_lua(mission_id: str, path: str, value: Any, table: str = "mission") 
     reload_through_file(mission_id, mutate)
     if value is None and s.original and table in s.original:
         try:
-            path_set(s.original[table], parts, None)  # nicht beim Speichern "zurückretten"
+            path_set(s.original[table], parts, None)  # don't "rescue" it back when saving
         except ValueError:
             pass
     return {"path": path, "table": table, "value": get_raw_lua(mission_id, path, table) if value is not None

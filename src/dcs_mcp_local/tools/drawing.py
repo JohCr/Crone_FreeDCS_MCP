@@ -1,4 +1,4 @@
-"""F10-Kartenzeichnungen (Drawing-Layer Red, Blue, Neutral, Common, Author)."""
+"""F10 map drawings (drawing layers Red, Blue, Neutral, Common, Author)."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ def _layer(m, name: str):
     key = next((n for n in _LAYERS if n.lower() == name.lower()), None)
     layer = m.drawings.get_layer_by_name(key or name)
     if layer is None:
-        raise ValueError(f"Layer '{name}' unbekannt: {_LAYERS}")
+        raise ValueError(f"Unknown layer '{name}': {_LAYERS}")
     return layer
 
 
@@ -59,7 +59,7 @@ def _finish(d, name: str | None, visible: bool = True) -> dict[str, Any]:
 
 
 _RED, _FILL = Rgba(255, 0, 0, 255), Rgba(255, 0, 0, 60)
-_COLOR_DOC = " Farben als [r,g,b,a] 0..255 oder '#rrggbbaa'. layer: Red, Blue, Neutral, Common, Author."
+_COLOR_DOC = " Colors as [r,g,b,a] 0..255 or '#rrggbbaa'. layer: Red, Blue, Neutral, Common, Author."
 
 
 def _doc(fn):
@@ -71,7 +71,7 @@ def _doc(fn):
 def add_drawing_line_segment(mission_id: str, start: dict, end: dict, layer: str = "Common",
                              name: str | None = None, color: list[int] | str | None = None,
                              thickness: int = 8, line_style: str | None = None) -> dict[str, Any]:
-    """Einzelne Linie von start nach end."""
+    """Single line from start to end."""
     m = touch(mission_id)
     p0 = to_point(m, start)
     end_rel = _rel(m, p0, [end])[0]
@@ -83,7 +83,7 @@ def add_drawing_line_segment(mission_id: str, start: dict, end: dict, layer: str
 def add_drawing_line_segments(mission_id: str, points: list[dict], layer: str = "Common", name: str | None = None,
                               color: list[int] | str | None = None, thickness: int = 8,
                               line_style: str | None = None, closed: bool = False) -> dict[str, Any]:
-    """Polylinie durch alle Punkte (closed=True schließt sie)."""
+    """Polyline through all points (closed=True closes it)."""
     m = touch(mission_id)
     p0 = to_point(m, points[0])
     d = _layer(m, layer).add_line_segments(p0, _rel(m, p0, points), _rgba(color, _RED), thickness,
@@ -95,7 +95,7 @@ def add_drawing_line_segments(mission_id: str, points: list[dict], layer: str = 
 def add_drawing_line_freeform(mission_id: str, points: list[dict], layer: str = "Common", name: str | None = None,
                               color: list[int] | str | None = None, thickness: int = 8,
                               line_style: str | None = None, closed: bool = False) -> dict[str, Any]:
-    """Freihandlinie (viele Punkte)."""
+    """Freehand line (many points)."""
     m = touch(mission_id)
     p0 = to_point(m, points[0])
     d = _layer(m, layer).add_line_freeform(p0, _rel(m, p0, points), _rgba(color, _RED), thickness,
@@ -108,7 +108,7 @@ def add_drawing_circle(mission_id: str, center: dict, radius_m: float, layer: st
                        name: str | None = None, color: list[int] | str | None = None,
                        fill: list[int] | str | None = None, thickness: int = 8,
                        line_style: str | None = None) -> dict[str, Any]:
-    """Kreis."""
+    """Circle."""
     m = touch(mission_id)
     d = _layer(m, layer).add_circle(to_point(m, center), radius_m, _rgba(color, _RED), _rgba(fill, _FILL),
                                     thickness, _style(line_style))
@@ -120,7 +120,7 @@ def add_drawing_oval(mission_id: str, center: dict, radius1_m: float, radius2_m:
                      layer: str = "Common", name: str | None = None, color: list[int] | str | None = None,
                      fill: list[int] | str | None = None, thickness: int = 8,
                      line_style: str | None = None) -> dict[str, Any]:
-    """Ellipse mit zwei Radien."""
+    """Ellipse with two radii."""
     m = touch(mission_id)
     d = _layer(m, layer).add_oval(to_point(m, center), radius1_m, radius2_m, _rgba(color, _RED), _rgba(fill, _FILL),
                                   thickness, _style(line_style), angle_deg)
@@ -132,7 +132,7 @@ def add_drawing_rectangle(mission_id: str, center: dict, width_m: float, height_
                           layer: str = "Common", name: str | None = None, color: list[int] | str | None = None,
                           fill: list[int] | str | None = None, thickness: int = 8,
                           line_style: str | None = None) -> dict[str, Any]:
-    """Rechteck."""
+    """Rectangle."""
     m = touch(mission_id)
     d = _layer(m, layer).add_rectangle(to_point(m, center), width_m, height_m, _rgba(color, _RED),
                                        _rgba(fill, _FILL), thickness, _style(line_style), angle_deg)
@@ -144,7 +144,7 @@ def add_drawing_freeform_polygon(mission_id: str, points: list[dict], layer: str
                                  name: str | None = None, color: list[int] | str | None = None,
                                  fill: list[int] | str | None = None, thickness: int = 8,
                                  line_style: str | None = None) -> dict[str, Any]:
-    """Gefülltes Vieleck."""
+    """Filled polygon."""
     m = touch(mission_id)
     p0 = to_point(m, points[0])
     d = _layer(m, layer).add_freeform_polygon(p0, _rel(m, p0, points), _rgba(color, _RED), _rgba(fill, _FILL),
@@ -157,7 +157,7 @@ def add_drawing_arrow(mission_id: str, start: dict, heading_deg: float, length_m
                       name: str | None = None, color: list[int] | str | None = None,
                       fill: list[int] | str | None = None, thickness: int = 8,
                       line_style: str | None = None) -> dict[str, Any]:
-    """Pfeil ab start in Richtung heading_deg."""
+    """Arrow from start in the direction of heading_deg."""
     m = touch(mission_id)
     d = _layer(m, layer).add_arrow(to_point(m, start), heading_deg, length_m, _rgba(color, _RED), _rgba(fill, _FILL),
                                    thickness, _style(line_style))
@@ -169,7 +169,7 @@ def add_drawing_oblong(mission_id: str, start: dict, end: dict, radius_m: float,
                        name: str | None = None, color: list[int] | str | None = None,
                        fill: list[int] | str | None = None, thickness: int = 8,
                        line_style: str | None = None) -> dict[str, Any]:
-    """Langloch (Korridor mit runden Enden) zwischen start und end."""
+    """Oblong (corridor with rounded ends) between start and end."""
     m = touch(mission_id)
     d = _layer(m, layer).add_oblong(to_point(m, start), to_point(m, end), radius_m, _rgba(color, _RED),
                                     _rgba(fill, _FILL), thickness, _style(line_style))
@@ -181,7 +181,7 @@ def add_drawing_text_box(mission_id: str, position: dict, text: str, layer: str 
                          name: str | None = None, color: list[int] | str | None = None,
                          fill: list[int] | str | None = None, font_size: int = 20,
                          border_thickness: int = 2, angle_deg: float = 0) -> dict[str, Any]:
-    """Textfeld."""
+    """Text box."""
     m = touch(mission_id)
     d = _layer(m, layer).add_text_box(to_point(m, position), text, _rgba(color, _RED), _rgba(fill, _FILL),
                                       font_size, "DejaVuLGCSansCondensed.ttf", border_thickness, angle_deg)
@@ -191,7 +191,7 @@ def add_drawing_text_box(mission_id: str, position: dict, text: str, layer: str 
 @_doc
 def add_drawing_icon(mission_id: str, position: dict, icon: str, layer: str = "Common", name: str | None = None,
                      scale: float = 1.0, color: list[int] | str | None = None) -> dict[str, Any]:
-    """NATO-/Standard-Symbol. icon: Name aus StandardIcon (z. B. 'MechanizedArtillery') oder Dateipfad im ME."""
+    """NATO/standard symbol. icon: name from StandardIcon (e.g. 'MechanizedArtillery') or a file path in the ME."""
     m = touch(mission_id)
     ic: Any = next((s for s in StandardIcon if s.name.lower() == icon.lower()), icon)
     d = _layer(m, layer).add_icon(to_point(m, position), ic, scale, _rgba(color, _RED))
@@ -200,7 +200,7 @@ def add_drawing_icon(mission_id: str, position: dict, icon: str, layer: str = "C
 
 @mcp.tool()
 def list_drawings(mission_id: str, layer: str | None = None) -> list[dict[str, Any]]:
-    """Alle Zeichnungen, optional nur eines Layers. Zusätzlich: verfügbare Standard-Icons im Feld icons."""
+    """All drawings, optionally of one layer only. Also lists the available standard icons in the icons field."""
     m = mission(mission_id)
     out = []
     for lay in m.drawings.layers:
@@ -213,13 +213,13 @@ def list_drawings(mission_id: str, layer: str | None = None) -> list[dict[str, A
 
 @mcp.tool()
 def list_drawing_icons() -> list[str]:
-    """Namen der Standard-Icons für add_drawing_icon."""
+    """Names of the standard icons for add_drawing_icon."""
     return [s.name for s in StandardIcon]
 
 
 @mcp.tool()
 def remove_drawing(mission_id: str, name: str, layer: str | None = None) -> dict[str, Any]:
-    """Zeichnung per Name entfernen."""
+    """Remove a drawing by name."""
     m = touch(mission_id)
     removed = 0
     for lay in m.drawings.layers:
@@ -229,13 +229,13 @@ def remove_drawing(mission_id: str, name: str, layer: str | None = None) -> dict
             lay.remove_drawing(d)
             removed += 1
     if not removed:
-        raise ValueError(f"Zeichnung '{name}' nicht gefunden.")
+        raise ValueError(f"Drawing '{name}' not found.")
     return {"removed": removed}
 
 
 @mcp.tool()
 def clear_layer(mission_id: str, layer: str) -> dict[str, Any]:
-    """Alle Zeichnungen eines Layers löschen."""
+    """Delete all drawings of a layer."""
     m = touch(mission_id)
     lay = _layer(m, layer)
     n = len(lay.objects)

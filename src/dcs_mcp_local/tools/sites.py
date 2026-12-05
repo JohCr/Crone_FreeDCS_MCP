@@ -1,4 +1,4 @@
-"""Luftverteidigungs-Stellungen aus Mission-Editor-Vorlagen, Frühwarnradar, FARP."""
+"""Air defense sites from Mission Editor templates, early warning radar, FARP."""
 
 from __future__ import annotations
 
@@ -26,10 +26,10 @@ def place_template(m, template_name: str, ctry, origin, heading_deg: float, grou
     key = next((k for k in templates if k.lower() == template_name.lower()), None)
     if key is None:
         hits = [k for k in templates if template_name.lower() in k.lower()]
-        raise ValueError(f"Vorlage '{template_name}' nicht gefunden. Ähnlich: {hits or list(templates)[:20]}")
+        raise ValueError(f"Template '{template_name}' not found. Similar: {hits or list(templates)[:20]}")
     t = templates[key]
     if t.get("type") != "vehicle":
-        raise ValueError(f"Vorlage '{key}' ist vom Typ {t.get('type')}, nur vehicle wird unterstützt.")
+        raise ValueError(f"Template '{key}' is of type {t.get('type')}, only vehicle is supported.")
     name = unique_group_name(m, group_name)
     vg = unitgroup.VehicleGroup(m.next_group_id(), name)
     rot = math.radians(heading_deg)
@@ -48,7 +48,7 @@ def place_template(m, template_name: str, ctry, origin, heading_deg: float, grou
         v.skill = sk or dcs.unit.Skill(u.get("skill", "Average")) if u.get("skill") else (sk or dcs.unit.Skill.Average)
         vg.add_unit(v)
     if not vg.units:
-        raise ValueError(f"Keiner der Typen der Vorlage ist pydcs bekannt: {missing}")
+        raise ValueError(f"None of the template's types is known to pydcs: {missing}")
     vg.add_waypoint(vg.units[0].position, PointAction.OffRoad, 0)
     ctry.add_vehicle_group(vg)
     vg._missing_types = missing  # type: ignore[attr-defined]
@@ -71,8 +71,8 @@ def _site(mission_id: str, kind: str, country_name: str, position: dict, heading
     return d
 
 
-_DOC = ("Batterie nach Mission-Editor-Vorlage platzieren, Ausrichtung heading_deg (Richtung der Bedrohung). "
-        "variant wählt eine Länder-Vorlage (z. B. 'Iran'); list_templates zeigt alle.")
+_DOC = ("Place a battery from a Mission Editor template, oriented to heading_deg (direction of the threat). "
+        "variant picks a country template (e.g. 'Iran'); list_templates shows all of them.")
 
 
 def _make(kind: str):
@@ -92,9 +92,9 @@ for _k in SITE_TEMPLATES:
 @mcp.tool()
 def create_ewr(mission_id: str, country_name: str, position: dict, radar_type: str = "1L13 EWR",
                group_name: str | None = None, heading_deg: float = 0) -> dict[str, Any]:
-    """Frühwarnradar (EWR) aufstellen. radar_type z. B. '1L13 EWR', '55G6 EWR', 'FPS-117'.
+    """Set up an early warning radar (EWR). radar_type e.g. '1L13 EWR', '55G6 EWR', 'FPS-117'.
 
-    Bekommt den EWR-Task, damit es Ziele an die eigene Seite meldet.
+    Gets the EWR task so it reports targets to its own side.
     """
     m = touch(mission_id)
     g = m.vehicle_group(country(m, country_name), unique_group_name(m, group_name or radar_type),
@@ -119,11 +119,11 @@ def create_farp(mission_id: str, country_name: str, position: dict, name: str | 
                 farp_type: str = "farp", frequency_mhz: float = 127.5, modulation: str = "AM",
                 callsign_id: int = 1, heading_deg: float = 0,
                 services: list[str] | None = None, support_style: str = "statics") -> dict[str, Any]:
-    """FARP anlegen. farp_type: 'farp' (4 Pads), 'single' (1 Pad), 'invisible'.
+    """Create a FARP. farp_type: 'farp' (4 pads), 'single' (1 pad), 'invisible'.
 
-    services: Teilmenge von ['fuel', 'ammo', 'command'] – Standard: keine (wie im Editor).
-    support_style: 'statics' (FARP-Depots) oder 'vehicles' (Tankwagen/Lkw). Alles liegt < 150 m vom Pad,
-    damit DCS die Dienste anbietet.
+    services: subset of ['fuel', 'ammo', 'command'] – default: none (as in the editor).
+    support_style: 'statics' (FARP depots) or 'vehicles' (fuel trucks/trucks). Everything is < 150 m from the pad
+    so DCS offers the services.
     """
     m = touch(mission_id)
     ctry = country(m, country_name)
@@ -139,7 +139,7 @@ def create_farp(mission_id: str, country_name: str, position: dict, name: str | 
     for i, svc in enumerate(services or []):
         svc = svc.lower()
         if svc not in _SUPPORT_STATICS:
-            raise ValueError(f"Dienst '{svc}' unbekannt: {list(_SUPPORT_STATICS)}")
+            raise ValueError(f"Unknown service '{svc}': {list(_SUPPORT_STATICS)}")
         spot = p.point_from_heading((heading_deg + 120 + i * 40) % 360, 80)
         if support_style == "vehicles":
             vg = m.vehicle_group(ctry, unique_group_name(m, f"{fname} {svc}"),

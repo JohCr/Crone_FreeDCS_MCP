@@ -1,4 +1,4 @@
-"""Gruppen und Einheiten anlegen, ändern, klonen, verschieben, löschen."""
+"""Create, change, clone, move and delete groups and units."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ def skill(name: str | None):
     try:
         return _SKILLS[name.lower()]
     except KeyError:
-        raise ValueError(f"Skill '{name}' unbekannt: {[s.value for s in dunit.Skill]}") from None
+        raise ValueError(f"Unknown skill '{name}': {[s.value for s in dunit.Skill]}") from None
 
 
 def _info(m, g) -> dict[str, Any]:
@@ -36,9 +36,9 @@ def add_vehicle_group(mission_id: str, country_name: str, unit_type_id: str, pos
                       group_name: str | None = None, group_size: int = 1, heading_deg: float = 0,
                       formation: str = "line", skill_level: str | None = None,
                       late_activation: bool = False, hidden: bool = False) -> dict[str, Any]:
-    """Bodengruppe platzieren. formation: line, star, rectangle, scattered, vee.
+    """Place a ground group. formation: line, star, rectangle, scattered, vee.
 
-    unit_type_id wie list_unit_types('vehicle') sie liefert, z. B. 'M-1 Abrams', 'T-72B', 'Ural-375'.
+    unit_type_id as list_unit_types('vehicle') returns it, e.g. 'M-1 Abrams', 'T-72B', 'Ural-375'.
     """
     m = touch(mission_id)
     name = unique_group_name(m, group_name or unit_type_id)
@@ -55,7 +55,7 @@ def add_vehicle_group(mission_id: str, country_name: str, unit_type_id: str, pos
 def add_ship_group(mission_id: str, country_name: str, unit_type_id: str, position: dict,
                    group_name: str | None = None, group_size: int = 1, heading_deg: float = 0,
                    skill_level: str | None = None, late_activation: bool = False) -> dict[str, Any]:
-    """Schiffsgruppe platzieren, z. B. 'CVN_71', 'PERRY', 'MOSCOW'. Position muss auf Wasser liegen."""
+    """Place a ship group, e.g. 'CVN_71', 'PERRY', 'MOSCOW'. The position must be on water."""
     m = touch(mission_id)
     name = unique_group_name(m, group_name or unit_type_id)
     g = m.ship_group(country(m, country_name), name, unit_type("ship", unit_type_id), to_point(m, position),
@@ -70,9 +70,9 @@ def add_ship_group(mission_id: str, country_name: str, unit_type_id: str, positi
 def add_static(mission_id: str, country_name: str, unit_type_id: str, position: dict,
                name: str | None = None, heading_deg: float = 0, dead: bool = False,
                hidden: bool = False) -> dict[str, Any]:
-    """Statisches Objekt platzieren (Gebäude, Fahrzeug-Attrappe, Flugzeug am Boden, Fracht ...).
+    """Place a static object (building, vehicle dummy, aircraft on the ground, cargo ...).
 
-    Auch Flugzeug-, Hubschrauber-, Fahrzeug- und Schiffstypen gehen als Static.
+    Aircraft, helicopter, vehicle and ship types also work as statics.
     """
     m = touch(mission_id)
     t = None
@@ -83,7 +83,7 @@ def add_static(mission_id: str, country_name: str, unit_type_id: str, position: 
         except ValueError:
             continue
     if t is None:
-        raise ValueError(f"Typ '{unit_type_id}' unbekannt (list_unit_types static).")
+        raise ValueError(f"Unknown type '{unit_type_id}' (list_unit_types static).")
     gname = unique_group_name(m, name or unit_type_id)
     g = m.static_group(country(m, country_name), gname, t, to_point(m, position), heading=heading_deg,
                        hidden=hidden, dead=dead)
@@ -94,9 +94,9 @@ def add_static(mission_id: str, country_name: str, unit_type_id: str, position: 
 def add_unit_to_group(mission_id: str, group_name: str, unit_type_id: str | None = None,
                       position: dict | None = None, heading_deg: float | None = None,
                       unit_name: str | None = None) -> dict[str, Any]:
-    """Einheit an eine bestehende Boden-, Schiffs- oder Fluggruppe anhängen.
+    """Append a unit to an existing ground, ship or flight group.
 
-    Ohne Typ wird der Typ der ersten Einheit genommen, ohne Position 30 m neben der letzten Einheit.
+    Without a type the first unit's type is used; without a position it goes 30 m next to the last unit.
     """
     m = touch(mission_id)
     _s, c, cat, g = find_group(m, group_name)
@@ -113,7 +113,7 @@ def add_unit_to_group(mission_id: str, group_name: str, unit_type_id: str | None
     elif cat == "helicopter":
         u = m.helicopter(uname, unit_type("helicopter", tid), c)
     else:
-        raise ValueError("Statics haben genau eine Einheit; add_static für ein weiteres Objekt.")
+        raise ValueError("Statics have exactly one unit; use add_static for another object.")
     u.position = pos
     u.heading = last.heading if heading_deg is None else heading_deg
     if cat in ("plane", "helicopter"):
@@ -123,7 +123,7 @@ def add_unit_to_group(mission_id: str, group_name: str, unit_type_id: str | None
             ap = m.terrain.airport_by_id(g.points[0].airdrome_id)
             slot = ap.free_parking_slot(u.unit_type) if ap else None
             if slot is None:
-                raise ValueError("Kein freier Parkplatz mehr für eine weitere Einheit.")
+                raise ValueError("No free parking spot left for another unit.")
             u.set_parking(slot)
     else:
         u.skill = last.skill
@@ -141,9 +141,9 @@ def _shift_group(m, g, dx: float, dy: float) -> None:
 @mcp.tool()
 def move_group(mission_id: str, group_name: str, position: dict | None = None,
                dx_m: float = 0, dy_m: float = 0, move_route: bool = True) -> dict[str, Any]:
-    """Gruppe verschieben: entweder an position (erste Einheit landet dort) oder um dx/dy Meter (x = Nord).
+    """Move a group: either to position (the first unit ends up there) or by dx/dy meters (x = north).
 
-    move_route: Wegpunkte mitverschieben (sonst nur Einheiten und Wegpunkt 0).
+    move_route: move the waypoints too (otherwise only the units and waypoint 0).
     """
     m = touch(mission_id)
     _s, _c, cat, g = find_group(m, group_name)
@@ -169,9 +169,9 @@ def move_group(mission_id: str, group_name: str, position: dict | None = None,
 @mcp.tool()
 def clone_group(mission_id: str, group_name: str, new_name: str | None = None, position: dict | None = None,
                 dx_m: float = 500, dy_m: float = 0, country_name: str | None = None) -> dict[str, Any]:
-    """Gruppe kopieren (mit Route, Tasks, Loadout). Standard: 500 m nördlich der Vorlage.
+    """Copy a group (with route, tasks, loadout). Default: 500 m north of the original.
 
-    Flüge, die auf einem Flugplatz stehen, bekommen freie Parkplätze am selben Platz statt eines Versatzes.
+    Flights parked at an airfield get free parking spots at the same airfield instead of an offset.
     """
     m = touch(mission_id)
     _s, c, cat, g = find_group(m, group_name)
@@ -188,7 +188,7 @@ def clone_group(mission_id: str, group_name: str, new_name: str | None = None, p
         for u in ng.units:
             slot = ap.free_parking_slot(u.unit_type) if ap else None
             if slot is None:
-                raise ValueError("Nicht genug freie Parkplätze für den Klon; gib eine position für einen Luftstart an.")
+                raise ValueError("Not enough free parking spots for the clone; give a position for an air start.")
             u.set_parking(slot)
     else:
         if position:
@@ -203,7 +203,7 @@ def clone_group(mission_id: str, group_name: str, new_name: str | None = None, p
 
 @mcp.tool()
 def delete_group(mission_id: str, group_name: str) -> dict[str, Any]:
-    """Gruppe löschen. Gibt Parkplätze frei; Trigger-/Task-Verweise darauf meldet validate."""
+    """Delete a group. Frees parking spots; validate reports trigger/task references to it."""
     m = touch(mission_id)
     _s, c, cat, g = find_group(m, group_name)
     if cat == "plane":
@@ -225,10 +225,10 @@ def modify_group(mission_id: str, group_name: str, new_name: str | None = None,
                  frequency_mhz: float | None = None, modulation: str | None = None,
                  visible_before_start: bool | None = None, spawn_probability: float | None = None,
                  start_time_s: int | None = None) -> dict[str, Any]:
-    """Gruppen-Eigenschaften ändern. Nur übergebene Felder werden geändert.
+    """Change group properties. Only the fields passed are changed.
 
-    uncontrolled gilt für Flugzeuge (stehen kalt, bis ein Trigger sie startet).
-    modulation: 'AM' oder 'FM'.
+    uncontrolled applies to aircraft (they sit cold until a trigger starts them).
+    modulation: 'AM' or 'FM'.
     """
     m = touch(mission_id)
     _s, _c, cat, g = find_group(m, group_name)
@@ -242,7 +242,7 @@ def modify_group(mission_id: str, group_name: str, new_name: str | None = None,
             setattr(g, attr, val)
     if uncontrolled is not None:
         if cat not in ("plane", "helicopter"):
-            raise ValueError("uncontrolled gibt es nur für Flugzeuge/Hubschrauber.")
+            raise ValueError("uncontrolled only exists for planes/helicopters.")
         g.uncontrolled = uncontrolled
     if skill_level:
         g.set_skill(skill(skill_level))
@@ -264,7 +264,7 @@ def modify_unit(mission_id: str, unit_name: str, new_name: str | None = None, po
                 altitude_m: float | None = None, onboard_num: str | None = None, fuel_kg: float | None = None,
                 chaff: int | None = None, flare: int | None = None, gun_percent: int | None = None,
                 player_can_drive: bool | None = None) -> dict[str, Any]:
-    """Einzelne Einheit ändern. skill_level 'Client' oder 'Player' macht ein Flugzeug spielbar."""
+    """Change a single unit. skill_level 'Client' or 'Player' makes an aircraft playable."""
     m = touch(mission_id)
     _s, _c, cat, g, u = find_unit(m, unit_name)
     if new_name:
@@ -295,11 +295,11 @@ def modify_unit(mission_id: str, unit_name: str, new_name: str | None = None, po
 
 @mcp.tool()
 def set_group_callsign(mission_id: str, group_name: str, callsign: str | int, flight_number: int = 1) -> dict:
-    """Callsign einer Fluggruppe setzen: westlich als Name ('Enfield', 'Texaco' ...) oder östlich als Zahl."""
+    """Set the callsign of a flight: western as a name ('Enfield', 'Texaco' ...) or eastern as a number."""
     m = touch(mission_id)
     _s, _c, cat, g = find_group(m, group_name)
     if cat not in ("plane", "helicopter"):
-        raise ValueError("Callsigns gibt es nur für Flugzeuge/Hubschrauber.")
+        raise ValueError("Callsigns only exist for planes/helicopters.")
     for i, u in enumerate(g.units, 1):
         if isinstance(callsign, int) or str(callsign).isdigit():
             u.callsign = int(callsign) * 100 + i if int(callsign) < 1000 else int(callsign) + i - 1
@@ -313,7 +313,7 @@ def set_group_callsign(mission_id: str, group_name: str, callsign: str | int, fl
                                for v in c.callsign.values() for n in v})
                 low = [n.lower() for n in pool]
                 if str(callsign).lower() not in low:
-                    raise ValueError(f"Callsign '{callsign}' unbekannt. Beispiele: {pool[:40]}")
+                    raise ValueError(f"Unknown callsign '{callsign}'. Examples: {pool[:40]}")
                 idx = 1
             u.callsign_dict = {1: idx, 2: flight_number, 3: i, "name": f"{str(callsign).capitalize()}{flight_number}{i}"}
     return {"group": group_name, "callsigns": [u.callsign_as_str() for u in g.units]}
@@ -321,7 +321,7 @@ def set_group_callsign(mission_id: str, group_name: str, callsign: str | int, fl
 
 @mcp.tool()
 def list_liveries(unit_type_id: str, country_name: str | None = None) -> list[dict[str, str]]:
-    """Lackierungen eines Flugzeug-/Fahrzeugtyps aus deiner DCS-Installation und Saved Games."""
+    """Liveries of an aircraft/vehicle type from your DCS installation and Saved Games."""
     from dcs.liveries.liverycache import LiveryCache
     for cat in ("plane", "helicopter", "vehicle", "ship"):
         try:
@@ -330,19 +330,19 @@ def list_liveries(unit_type_id: str, country_name: str | None = None) -> list[di
         except ValueError:
             t = None
     if t is None:
-        raise ValueError(f"Typ '{unit_type_id}' unbekannt.")
+        raise ValueError(f"Unknown type '{unit_type_id}'.")
     lid = getattr(t, "livery_name", None) or t.id
     out = []
     for lv in sorted(LiveryCache.for_unit(lid)):
         if country_name and not lv.valid_for_country(country_name):
             continue
-        out.append({"id": lv.id, "name": lv.name, "countries": ",".join(lv.countries or []) or "alle"})
+        out.append({"id": lv.id, "name": lv.name, "countries": ",".join(lv.countries or []) or "all"})
     return out
 
 
 @mcp.tool()
 def set_livery(mission_id: str, group_name: str, livery_id: str, unit_name: str | None = None) -> dict[str, Any]:
-    """Lackierung (ID aus list_liveries) für alle Einheiten einer Gruppe oder eine Einheit setzen."""
+    """Set a livery (ID from list_liveries) for all units of a group or for one unit."""
     m = touch(mission_id)
     _s, _c, _cat, g = find_group(m, group_name)
     targets = [u for u in g.units if unit_name is None or str(u.name) == unit_name]
@@ -353,12 +353,12 @@ def set_livery(mission_id: str, group_name: str, livery_id: str, unit_name: str 
 
 @mcp.tool()
 def make_troop_transport(mission_id: str, group_name: str, transportable: bool = True) -> dict[str, Any]:
-    """Infanterie-/Bodengruppe als 'transportierbar' markieren, damit Hubschrauber sie per
-    Embarking-Task aufnehmen können (Mission-Editor-Häkchen 'Transportable')."""
+    """Mark an infantry/ground group as 'transportable' so helicopters can pick it up with an
+    Embarking task (Mission Editor checkbox 'Transportable')."""
     m = touch(mission_id)
     _s, _c, cat, g = find_group(m, group_name)
     if cat != "vehicle":
-        raise ValueError("Nur Bodengruppen können transportiert werden.")
+        raise ValueError("Only ground groups can be transported.")
     for u in g.units:
         u.transportable = {"randomTransportable": False} if transportable else None
     return {"group": group_name, "transportable": transportable}
@@ -366,7 +366,7 @@ def make_troop_transport(mission_id: str, group_name: str, transportable: bool =
 
 @mcp.tool()
 def list_templates(contains: str | None = None) -> list[dict[str, Any]]:
-    """Gruppenvorlagen des Mission Editors (SAM-Batterien, Flak, Radarstellungen ...) aus deiner Installation."""
+    """Mission Editor group templates (SAM batteries, AAA, radar sites ...) from your installation."""
     out = []
     for name, t in sorted(ed_data.me_templates().items()):
         if contains and contains.lower() not in name.lower():
@@ -381,7 +381,7 @@ def list_templates(contains: str | None = None) -> list[dict[str, Any]]:
 def add_template_group(mission_id: str, template_name: str, country_name: str, position: dict,
                        heading_deg: float = 0, group_name: str | None = None,
                        skill_level: str | None = None) -> dict[str, Any]:
-    """Gruppe aus einer Mission-Editor-Vorlage (list_templates) platzieren, gedreht um heading_deg."""
+    """Place a group from a Mission Editor template (list_templates), rotated by heading_deg."""
     from .sites import place_template
     m = touch(mission_id)
     g = place_template(m, template_name, country(m, country_name), to_point(m, position), heading_deg,
@@ -391,18 +391,18 @@ def add_template_group(mission_id: str, template_name: str, country_name: str, p
 
 @mcp.tool()
 def set_country_coalition(mission_id: str, country_name: str, coalition: str) -> dict[str, Any]:
-    """Land einer Seite zuordnen (blue, red, neutrals). Gruppen des Landes wandern mit."""
+    """Assign a country to a side (blue, red, neutrals). The country's groups move with it."""
     m = touch(mission_id)
     side = {"neutral": "neutrals"}.get(coalition.lower(), coalition.lower())
     if side not in m.coalition:
-        raise ValueError(f"Seite '{coalition}' unbekannt: {list(m.coalition)}")
+        raise ValueError(f"Unknown side '{coalition}': {list(m.coalition)}")
     current = side_of_country(m, country_name)
     if current is None:
         from dcs import countries
         cls = next((c for c in vars(countries).values() if isinstance(c, type) and getattr(c, "name", "").lower()
                     == country_name.lower()), None)
         if cls is None:
-            raise ValueError(f"Land '{country_name}' unbekannt.")
+            raise ValueError(f"Unknown country '{country_name}'.")
         m.coalition[side].add_country(cls())
     elif current != side:
         c = country(m, country_name)

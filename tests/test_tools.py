@@ -1,7 +1,7 @@
-"""Funktionstest: baut eine komplette Mission über (fast) alle Tools und prüft Speichern/Laden.
+"""Functional test: builds a complete mission through (almost) all tools and checks saving/loading.
 
-Aufruf:  uv run python tests/test_tools.py
-Die Tools werden direkt aufgerufen (gleiche Funktionen, die der MCP-Server anbietet).
+Usage:  uv run python tests/test_tools.py
+The tools are called directly (the same functions the MCP server exposes).
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ def main() -> int:
     mid = step("new_miz", session.new_miz, "Caucasus")["mission_id"]
     s = lambda label, fn, *a, **kw: step(label, fn, mid, *a, **kw)  # noqa: E731
 
-    # Lesen / Katalog
+    # Reading / catalog
     step("list_theaters", session.list_theaters)
     step("list_unit_types", read.list_unit_types, "plane", contains="F-16")
     s("list_airfields", read.list_airfields, contains="Batumi")
@@ -59,17 +59,17 @@ def main() -> int:
     step("list_weather_presets", mission.list_weather_presets)
     step("list_drawing_icons", drawing.list_drawing_icons)
 
-    # Mission-weit
+    # Mission-wide
     s("set_start_time", mission.set_start_time, "2024-06-21T06:30:00")
     s("set_weather", mission.set_weather, preset="Summer. Clouds & wind")
     s("set_weather_fields", mission.set_weather, wind_ground={"speed": 4, "dir": 270}, temperature_c=24)
     s("set_mission_options", mission.set_mission_options, {"labels": "Full", "external_views": True})
     s("get_mission_options", mission.get_mission_options)
-    s("set_briefing", mission.set_briefing, description="Testmission", blue_task="CAP und Strike")
+    s("set_briefing", mission.set_briefing, description="Test mission", blue_task="CAP and Strike")
     s("set_airbase_coalition", mission.set_airbase_coalition, "Kutaisi", "blue")
     s("set_country_coalition", groups.set_country_coalition, "Ukraine", "blue")
 
-    # Bodengruppen, Schiffe, Statics, Vorlagen
+    # Ground groups, ships, statics, templates
     s("add_vehicle_group", groups.add_vehicle_group, "Russia", "T-72B", FRONT, group_name="Armor", group_size=4,
       formation="vee", skill_level="High")
     s("add_ship_group", groups.add_ship_group, "USA", "PERRY", SEA, group_name="Frigate")
@@ -90,7 +90,7 @@ def main() -> int:
     s("create_farp", sites.create_farp, "USA", {"lat": 42.05, "lon": 42.3}, name="FARP London",
       services=["fuel", "ammo"])
 
-    # Flüge
+    # Flights
     common = dict(country_name="USA")
     s("cap", flights.create_cap_flight_v2, aircraft_type="F-16C_50", patrol_start={"lat": 42.3, "lon": 42.2},
       patrol_end={"lat": 42.5, "lon": 42.0}, group_name="Viper CAP", start="cold", airfield="Batumi",
@@ -128,7 +128,7 @@ def main() -> int:
     s("untasked", flights.create_untasked_flight, aircraft_type="F-16C_50", start="cold", airfield="Kutaisi",
       group_name="Player", client=True, **common)
 
-    # Flugdetails
+    # Flight details
     s("set_group_callsign", groups.set_group_callsign, "Player", "Enfield", 1)
     s("set_livery", groups.set_livery, "Player", "default")
     s("apply_loadout", loadouts.apply_loadout_from_library, "Weasel",
@@ -143,7 +143,7 @@ def main() -> int:
     s("set_default_preset_channel", loadouts.set_default_preset_channel, "Player", 305.0)
     s("set_intra_flight_frequency", loadouts.set_intra_flight_frequency, "Player", 305.0)
 
-    # Route und Tasks
+    # Route and tasks
     s("add_waypoint", route.add_waypoint, "Player", {"lat": 42.4, "lon": 42.6}, altitude_m=7000)
     s("add_waypoint_land", route.add_waypoint, "Player", waypoint_type="land", airfield="Kutaisi")
     s("modify_waypoint", route.modify_waypoint, "Player", 1, speed_kmh=850)
@@ -159,28 +159,28 @@ def main() -> int:
     s("remove_waypoint", route.remove_waypoint, "Player", 1)
     s("get_route", read.get_route, "Viper CAP")
 
-    # Zonen, Trigger, Goals
-    s("add_zone", triggers.add_zone, "Ziel", FRONT, 3000)
+    # Zones, triggers, goals
+    s("add_zone", triggers.add_zone, "Target", FRONT, 3000)
     s("add_polygon_zone", triggers.add_polygon_zone, "Sektor", [
         {"lat": 42.0, "lon": 42.0}, {"lat": 42.0, "lon": 42.5}, {"lat": 42.4, "lon": 42.5}, {"lat": 42.4, "lon": 42.0}])
-    s("modify_zone", triggers.modify_zone, "Ziel", radius_m=3500)
-    s("add_trigger", triggers.add_trigger, "Spieler im Ziel", "once",
-      [{"type": "UnitInZone", "unit": read.get_group(mid, "Player")["units"][0]["name"], "zone": "Ziel"}],
-      [{"type": "MessageToAll", "text": "Ziel erreicht", "seconds": 10}, {"type": "SetFlag", "flag": 1}])
+    s("modify_zone", triggers.modify_zone, "Target", radius_m=3500)
+    s("add_trigger", triggers.add_trigger, "Player in target", "once",
+      [{"type": "UnitInZone", "unit": read.get_group(mid, "Player")["units"][0]["name"], "zone": "Target"}],
+      [{"type": "MessageToAll", "text": "Target reached", "seconds": 10}, {"type": "SetFlag", "flag": 1}])
     s("add_trigger_start", triggers.add_trigger, "Start", "mission_start", [],
       [{"type": "DoScript", "text": "env.info('hello')"}])
     s("modify_trigger", triggers.modify_trigger, "Start", add_actions=[{"type": "MessageToAll", "text": "Los"}])
     s("list_triggers", triggers.list_triggers)
     s("add_triggered_action", triggers.add_triggered_action, "Armor", "OptAlarmState", {"value": 2})
-    s("clear_scene_objects_in_zone", triggers.clear_scene_objects_in_zone, "Ziel", "trees")
-    s("add_goal", triggers.add_goal, "blue", "Panzer zerstört", 50, [{"type": "GroupDead", "group": "Armor"}])
+    s("clear_scene_objects_in_zone", triggers.clear_scene_objects_in_zone, "Target", "trees")
+    s("add_goal", triggers.add_goal, "blue", "Armor destroyed", 50, [{"type": "GroupDead", "group": "Armor"}])
     s("add_coalition_attrition_goal", triggers.add_coalition_attrition_goal, "blue", ["Armor", "Armor 2"], 100)
     s("modify_goal", triggers.modify_goal, "blue", 0, score=60)
     s("get_goal", triggers.get_goal, "blue", 0)
     s("list_goals", triggers.list_goals)
     s("delete_goal", triggers.delete_goal, "blue", 1)
 
-    # Zeichnungen
+    # Drawings
     s("draw_line", drawing.add_drawing_line_segment, BATUMI, KUTAISI, name="Linie")
     s("draw_lines", drawing.add_drawing_line_segments, [BATUMI, KUTAISI, FRONT], layer="Blue")
     s("draw_free", drawing.add_drawing_line_freeform, [BATUMI, KUTAISI, FRONT], layer="Red")
@@ -196,7 +196,7 @@ def main() -> int:
     s("remove_drawing", drawing.remove_drawing, "Kreis")
     s("clear_layer", drawing.clear_layer, "Red")
 
-    # Geometrie
+    # Geometry
     s("distance_between", geometry.distance_between, BATUMI, KUTAISI)
     s("heading_between", geometry.heading_between, BATUMI, KUTAISI)
     s("bearing_distance_from", geometry.bearing_distance_from, BATUMI, KUTAISI)
@@ -205,15 +205,15 @@ def main() -> int:
     s("lerp_point", geometry.lerp_point, BATUMI, KUTAISI, 0.25)
     s("random_point_within", geometry.random_point_within, zone_name="Sektor", count=3, seed=1)
     s("point_in_zone", geometry.point_in_zone, {"lat": 42.2, "lon": 42.2}, "Sektor")
-    s("points_in_zone", geometry.points_in_zone, [{"lat": 42.2, "lon": 42.2}, BATUMI], "Ziel")
+    s("points_in_zone", geometry.points_in_zone, [{"lat": 42.2, "lon": 42.2}, BATUMI], "Target")
 
-    # Gelände (ohne Kachel: nur Wasser über Landmaske)
+    # Terrain (no tile: water only via land mask)
     step("is_water_sea", terrain.is_water, SEA, mission_id=mid)
     step("is_water_land", terrain.is_water, KUTAISI, mission_id=mid)
     step("sample_terrain", terrain.sample_terrain, KUTAISI, theater="Caucasus")
     step("list_terrain_tiles", terrain.list_terrain_tiles)
 
-    # Warehouses, Ressourcen, Raw
+    # Warehouses, resources, raw
     s("list_warehouses", warehouses.list_warehouses, only_limited=False)
     s("set_warehouse_properties", warehouses.set_warehouse_properties, "Kutaisi", unlimited_fuel=False,
       jet_fuel_t=50)
@@ -233,7 +233,7 @@ def main() -> int:
     s("set_raw_lua", raw.set_raw_lua, "weather.season.temperature", 18)
     s("get_raw_lua_after", raw.get_raw_lua, "weather.season.temperature")
 
-    # Lesen nach Aufbau
+    # Reading after setup
     s("summarize_mission", read.summarize_mission)
     s("get_mission_info", read.get_mission_info)
     s("list_groups", read.list_groups, coalition="blue")
@@ -242,7 +242,7 @@ def main() -> int:
     s("get_unit", read.get_unit, read.get_group(mid, "Player")["units"][0]["name"])
     s("list_helipads", read.list_helipads)
 
-    # Prüfung, Speichern, Neuladen
+    # Check, save, reload
     s("validate", report.validate)
     rep = s("mission_report", report.mission_report)
     path = OUT / "full_test.miz"
@@ -270,10 +270,10 @@ def main() -> int:
     for name, good, info in RESULTS:
         if not good:
             print(f"FAIL {name}: {info}")
-    print(f"\n{ok}/{len(RESULTS)} Schritte ok")
+    print(f"\n{ok}/{len(RESULTS)} steps ok")
     if rep:
-        print("Report-Fehler:", [e["message"] for e in rep["errors"]])
-        print("Report-Warnungen:", [w["message"] for w in rep["warnings"]][:15])
+        print("Report errors:", [e["message"] for e in rep["errors"]])
+        print("Report warnings:", [w["message"] for w in rep["warnings"]][:15])
     return 0 if ok == len(RESULTS) else 1
 
 
