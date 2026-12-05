@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import dcs
@@ -12,7 +13,7 @@ from dcs.point import MovingPoint, PointAction, PointProperties
 from ..core import (country, find_group, find_unit, group_dict, main_task, mcp, to_point, touch,
                     unique_group_name, unit_type)
 from .groups import skill
-from .read import _airport, get_route
+from .read import _airport, _check_pad_type, _landing_site, get_route, land_point
 
 _STARTS = {"cold": StartType.Cold, "ramp": StartType.Cold, "hot": StartType.Warm, "warm": StartType.Warm,
            "runway": StartType.Runway}
@@ -44,7 +45,8 @@ def build_flight(mission_id: str, role: str, country_name: str, aircraft_type: s
                  position: dict | None, altitude_m: float | None, speed_kmh: float | None,
                  skill_level: str | None, client: bool, loadout_name: str | None,
                  default_loadout: bool, route: list[dict] | None, land_at: str | None,
-                 frequency_mhz: float | None, callsign: str | None, late_activation: bool):
+                 frequency_mhz: float | None, callsign: str | None, late_activation: bool,
+                 parking_ids: list[int] | None = None):
     m = touch(mission_id)
     ctry = country(m, country_name)
     at = _aircraft(aircraft_type)
@@ -62,11 +64,22 @@ def build_flight(mission_id: str, role: str, country_name: str, aircraft_type: s
                                     group_size=group_size)
     else:
         if not airfield:
-            raise ValueError("A ground start needs airfield (list_airfields).")
+            raise ValueError("A ground start needs airfield: an airfield (list_airfields) or a FARP/ship (list_helipads).")
         if start not in _STARTS:
             raise ValueError(f"start: air, {', '.join(_STARTS)}")
-        g = m.flight_group_from_airport(ctry, name, at, _airport(m, airfield), maintask=mt,
-                                        start_type=_STARTS[start], group_size=group_size)
+        kind, site = _landing_site(m, airfield)
+        if kind == "pad":
+            cat, pg, pu = site
+            _check_pad_type(cat, pu, at)
+            if parking_ids:
+                raise ValueError("parking_ids only apply to airfields; FARPs and ships assign their own spots.")
+            pad = SimpleNamespace(position=pu.position, units=[pu])
+            g = m.flight_group_from_unit(ctry, name, at, pad, maintask=mt, start_type=_STARTS[start],
+                                         group_size=group_size)
+        else:
+            g = m.flight_group_from_airport(ctry, name, at, site, maintask=mt, start_type=_STARTS[start],
+                                            group_size=group_size,
+                                            parking_slots=_slots(site, at, parking_ids, group_size, start))
     if not default_loadout:
         g.reset_loadout()
     if loadout_name:
@@ -87,10 +100,37 @@ def build_flight(mission_id: str, role: str, country_name: str, aircraft_type: s
     return m, g, alt, spd
 
 
+def _slots(ap, at, parking_ids, group_size, start):
+    """Parking slots for parking_ids (crossroad ids from list_parking_spots); None = automatic."""
+    if not parking_ids:
+        return None
+    if start == "runway":
+        raise ValueError("parking_ids do not apply to a runway start.")
+    n = min(group_size, at.group_size_max)
+    if len(parking_ids) < n:
+        raise ValueError(f"parking_ids: {n} aircraft need {n} spots, got {len(parking_ids)}.")
+    by_id = {s.crossroad_idx: s for s in ap.parking_slots}
+    out = []
+    for pid in parking_ids[:n]:
+        s = by_id.get(int(pid))
+        if s is None:
+            raise ValueError(f"Parking spot {pid} does not exist at {ap.name} (list_parking_spots).")
+        if s.unit_id is not None:
+            raise ValueError(f"Parking spot {pid} at {ap.name} is already taken by unit {s.unit_id}.")
+        if at.helicopter and not s.helicopter or not at.helicopter and not s.airplanes:
+            raise ValueError(f"Parking spot {pid} at {ap.name} does not take {'helicopters' if at.helicopter else 'planes'}.")
+        if getattr(at, "large_parking_slot", False) and not s.large:
+            raise ValueError(f"Parking spot {pid} at {ap.name} is too small for {at.id}.")
+        out.append(s)
+    return out
+
+
 def _finish(m, g, alt, spd, land_at: str | None) -> None:
+    """Final landing at an airfield or on a FARP/ship pad."""
     if land_at:
-        ap = _airport(m, land_at)
-        g.land_at(ap)
+        mp = land_point(m, land_at, spd)
+        mp.ETA_locked = False
+        g.add_point(mp)
 
 
 def _result(mission_id: str, m, g, note: str | None = None) -> dict[str, Any]:
@@ -104,7 +144,10 @@ def _result(mission_id: str, m, g, note: str | None = None) -> dict[str, Any]:
 
 _COMMON_DOC = """
     Common parameters: start = air | cold | hot | runway; airfield for a ground start, position for an air start;
-    route = list of {position, altitude_m?, speed_kmh?, name?} before the role leg; land_at = airfield at the end.
+    airfield can also be a FARP/helipad or a ship with a deck (list_helipads); planes only start from carriers.
+    parking_ids = parking spot ids from list_parking_spots (one per aircraft, airfields only).
+    route = list of {position, altitude_m?, speed_kmh?, name?} before the role leg;
+    land_at = airfield, FARP or ship to land at the end.
     As in the editor, flights are unarmed unless loadout_name (list_role_loadouts) or default_loadout=True is given.
     client=True makes every aircraft playable (otherwise AI).
 """
@@ -128,7 +171,7 @@ def _orbit(m, g, alt, spd, start_pos, end_pos=None, pattern="race_track"):
 @_common
 def create_cap_flight_v2(mission_id: str, country_name: str, aircraft_type: str, patrol_start: dict,
                          patrol_end: dict | None = None, engage_range_km: float = 80, group_name: str | None = None,
-                         group_size: int = 2, start: str = "air", airfield: str | None = None,
+                         group_size: int = 2, start: str = "air", airfield: str | None = None, parking_ids: list[int] | None = None,
                          position: dict | None = None, altitude_m: float | None = None,
                          speed_kmh: float | None = None, skill_level: str | None = None, client: bool = False,
                          loadout_name: str | None = None, default_loadout: bool = False,
@@ -137,7 +180,7 @@ def create_cap_flight_v2(mission_id: str, country_name: str, aircraft_type: str,
                          late_activation: bool = False) -> dict[str, Any]:
     """Combat Air Patrol: racetrack between patrol_start and patrol_end, engages air targets in range."""
     m, g, alt, spd = build_flight(mission_id, "CAP", country_name, aircraft_type, group_name=group_name,
-                                  group_size=group_size, start=start, airfield=airfield,
+                                  group_size=group_size, start=start, airfield=airfield, parking_ids=parking_ids,
                                   position=position or patrol_start, altitude_m=altitude_m, speed_kmh=speed_kmh,
                                   skill_level=skill_level, client=client, loadout_name=loadout_name,
                                   default_loadout=default_loadout, route=route, land_at=land_at,
@@ -151,7 +194,7 @@ def create_cap_flight_v2(mission_id: str, country_name: str, aircraft_type: str,
 @_common
 def create_fighter_sweep_flight_v2(mission_id: str, country_name: str, aircraft_type: str, sweep_points: list[dict],
                                    engage_range_km: float = 80, group_name: str | None = None,
-                                   group_size: int = 2, start: str = "air", airfield: str | None = None,
+                                   group_size: int = 2, start: str = "air", airfield: str | None = None, parking_ids: list[int] | None = None,
                                    position: dict | None = None, altitude_m: float | None = None,
                                    speed_kmh: float | None = None, skill_level: str | None = None,
                                    client: bool = False, loadout_name: str | None = None,
@@ -160,7 +203,7 @@ def create_fighter_sweep_flight_v2(mission_id: str, country_name: str, aircraft_
                                    callsign: str | None = None, late_activation: bool = False) -> dict[str, Any]:
     """Fighter sweep: flies the sweep_points and engages air targets along the way."""
     m, g, alt, spd = build_flight(mission_id, "FighterSweep", country_name, aircraft_type, group_name=group_name,
-                                  group_size=group_size, start=start, airfield=airfield,
+                                  group_size=group_size, start=start, airfield=airfield, parking_ids=parking_ids,
                                   position=position or sweep_points[0], altitude_m=altitude_m, speed_kmh=speed_kmh,
                                   skill_level=skill_level, client=client, loadout_name=loadout_name,
                                   default_loadout=default_loadout, route=route, land_at=land_at,
@@ -176,7 +219,7 @@ def create_fighter_sweep_flight_v2(mission_id: str, country_name: str, aircraft_
 def create_intercept_flight_v2(mission_id: str, country_name: str, aircraft_type: str,
                                target_group: str | None = None, intercept_point: dict | None = None,
                                engage_range_km: float = 100, group_name: str | None = None, group_size: int = 2,
-                               start: str = "hot", airfield: str | None = None, position: dict | None = None,
+                               start: str = "hot", airfield: str | None = None, parking_ids: list[int] | None = None, position: dict | None = None,
                                altitude_m: float | None = None, speed_kmh: float | None = None,
                                skill_level: str | None = None, client: bool = False,
                                loadout_name: str | None = None, default_loadout: bool = False,
@@ -185,7 +228,7 @@ def create_intercept_flight_v2(mission_id: str, country_name: str, aircraft_type
                                late_activation: bool = False) -> dict[str, Any]:
     """Intercept: against a target group (AttackGroup) or air targets in general around intercept_point."""
     m, g, alt, spd = build_flight(mission_id, "Intercept", country_name, aircraft_type, group_name=group_name,
-                                  group_size=group_size, start=start, airfield=airfield, position=position,
+                                  group_size=group_size, start=start, airfield=airfield, parking_ids=parking_ids, position=position,
                                   altitude_m=altitude_m, speed_kmh=speed_kmh, skill_level=skill_level, client=client,
                                   loadout_name=loadout_name, default_loadout=default_loadout, route=route,
                                   land_at=land_at, frequency_mhz=frequency_mhz, callsign=callsign,
@@ -206,7 +249,7 @@ def create_intercept_flight_v2(mission_id: str, country_name: str, aircraft_type
 def create_escort_flight_v2(mission_id: str, country_name: str, aircraft_type: str, escort_group: str,
                             engage_range_km: float = 60, offset_m: dict | None = None,
                             group_name: str | None = None, group_size: int = 2, start: str = "air",
-                            airfield: str | None = None, position: dict | None = None,
+                            airfield: str | None = None, parking_ids: list[int] | None = None, position: dict | None = None,
                             altitude_m: float | None = None, speed_kmh: float | None = None,
                             skill_level: str | None = None, client: bool = False, loadout_name: str | None = None,
                             default_loadout: bool = False, route: list[dict] | None = None,
@@ -214,7 +257,7 @@ def create_escort_flight_v2(mission_id: str, country_name: str, aircraft_type: s
                             callsign: str | None = None, late_activation: bool = False) -> dict[str, Any]:
     """Escort for escort_group up to its last waypoint. offset_m {"x":-500,"y":200,"z":300}."""
     m, g, alt, spd = build_flight(mission_id, "Escort", country_name, aircraft_type, group_name=group_name,
-                                  group_size=group_size, start=start, airfield=airfield,
+                                  group_size=group_size, start=start, airfield=airfield, parking_ids=parking_ids,
                                   position=position, altitude_m=altitude_m, speed_kmh=speed_kmh,
                                   skill_level=skill_level, client=client, loadout_name=loadout_name,
                                   default_loadout=default_loadout, route=route, land_at=land_at,
@@ -232,7 +275,7 @@ def create_escort_flight_v2(mission_id: str, country_name: str, aircraft_type: s
 @_common
 def create_cas_flight(mission_id: str, country_name: str, aircraft_type: str, target_area: dict,
                       radius_m: float = 5000, target_types: list[str] | None = None, group_name: str | None = None,
-                      group_size: int = 2, start: str = "air", airfield: str | None = None,
+                      group_size: int = 2, start: str = "air", airfield: str | None = None, parking_ids: list[int] | None = None,
                       position: dict | None = None, altitude_m: float | None = None,
                       speed_kmh: float | None = None, skill_level: str | None = None, client: bool = False,
                       loadout_name: str | None = None, default_loadout: bool = False,
@@ -245,7 +288,7 @@ def create_cas_flight(mission_id: str, country_name: str, aircraft_type: str, ta
     """
     from .route import _target_type
     m, g, alt, spd = build_flight(mission_id, "CAS", country_name, aircraft_type, group_name=group_name,
-                                  group_size=group_size, start=start, airfield=airfield,
+                                  group_size=group_size, start=start, airfield=airfield, parking_ids=parking_ids,
                                   position=position, altitude_m=altitude_m if altitude_m is not None else 4000,
                                   speed_kmh=speed_kmh, skill_level=skill_level, client=client,
                                   loadout_name=loadout_name, default_loadout=default_loadout, route=route,
@@ -270,8 +313,8 @@ def _attack_flight(mission_id, role, country_name, aircraft_type, kw, make_tasks
 
 
 def _kw(group_name, group_size, start, airfield, position, altitude_m, speed_kmh, skill_level, client,
-        loadout_name, default_loadout, route, land_at, frequency_mhz, callsign, late_activation):
-    return dict(group_name=group_name, group_size=group_size, start=start, airfield=airfield, position=position,
+        loadout_name, default_loadout, route, land_at, frequency_mhz, callsign, late_activation, parking_ids=None):
+    return dict(group_name=group_name, group_size=group_size, start=start, airfield=airfield, parking_ids=parking_ids, position=position,
                 altitude_m=altitude_m, speed_kmh=speed_kmh, skill_level=skill_level, client=client,
                 loadout_name=loadout_name, default_loadout=default_loadout, route=route, land_at=land_at,
                 frequency_mhz=frequency_mhz, callsign=callsign, late_activation=late_activation)
@@ -281,7 +324,7 @@ def _kw(group_name, group_size, start, airfield, position, altitude_m, speed_kmh
 def create_ground_attack_flight_v2(mission_id: str, country_name: str, aircraft_type: str,
                                    target_group: str | None = None, target_point: dict | None = None,
                                    weapon_type: str = "Auto", group_name: str | None = None, group_size: int = 2,
-                                   start: str = "air", airfield: str | None = None, position: dict | None = None,
+                                   start: str = "air", airfield: str | None = None, parking_ids: list[int] | None = None, position: dict | None = None,
                                    altitude_m: float | None = None, speed_kmh: float | None = None,
                                    skill_level: str | None = None, client: bool = False,
                                    loadout_name: str | None = None, default_loadout: bool = False,
@@ -302,14 +345,14 @@ def create_ground_attack_flight_v2(mission_id: str, country_name: str, aircraft_
     return _attack_flight(mission_id, "GroundAttack", country_name, aircraft_type,
                           _kw(group_name, group_size, start, airfield, position, altitude_m, speed_kmh, skill_level,
                               client, loadout_name, default_loadout, route, land_at, frequency_mhz, callsign,
-                              late_activation), mk)
+                              late_activation, parking_ids), mk)
 
 
 @_common
 def create_pinpoint_strike_flight_v2(mission_id: str, country_name: str, aircraft_type: str, target_point: dict,
                                      attack_map_object: bool = False, weapon_type: str = "Auto",
                                      group_name: str | None = None, group_size: int = 2, start: str = "air",
-                                     airfield: str | None = None, position: dict | None = None,
+                                     airfield: str | None = None, parking_ids: list[int] | None = None, position: dict | None = None,
                                      altitude_m: float | None = None, speed_kmh: float | None = None,
                                      skill_level: str | None = None, client: bool = False,
                                      loadout_name: str | None = None, default_loadout: bool = False,
@@ -326,13 +369,13 @@ def create_pinpoint_strike_flight_v2(mission_id: str, country_name: str, aircraf
     return _attack_flight(mission_id, "PinpointStrike", country_name, aircraft_type,
                           _kw(group_name, group_size, start, airfield, position, altitude_m, speed_kmh, skill_level,
                               client, loadout_name, default_loadout, route, land_at, frequency_mhz, callsign,
-                              late_activation), mk, "Strike")
+                              late_activation, parking_ids), mk, "Strike")
 
 
 @_common
 def create_runway_attack_flight_v2(mission_id: str, country_name: str, aircraft_type: str, target_airfield: str,
                                    weapon_type: str = "Auto", group_name: str | None = None, group_size: int = 2,
-                                   start: str = "air", airfield: str | None = None, position: dict | None = None,
+                                   start: str = "air", airfield: str | None = None, parking_ids: list[int] | None = None, position: dict | None = None,
                                    altitude_m: float | None = None, speed_kmh: float | None = None,
                                    skill_level: str | None = None, client: bool = False,
                                    loadout_name: str | None = None, default_loadout: bool = False,
@@ -348,13 +391,13 @@ def create_runway_attack_flight_v2(mission_id: str, country_name: str, aircraft_
     return _attack_flight(mission_id, "RunwayAttack", country_name, aircraft_type,
                           _kw(group_name, group_size, start, airfield, position, altitude_m, speed_kmh, skill_level,
                               client, loadout_name, default_loadout, route, land_at, frequency_mhz, callsign,
-                              late_activation), mk, "Runway attack")
+                              late_activation, parking_ids), mk, "Runway attack")
 
 
 @_common
 def create_antiship_flight_v2(mission_id: str, country_name: str, aircraft_type: str, target_group: str,
                               weapon_type: str = "Auto", group_name: str | None = None, group_size: int = 2,
-                              start: str = "air", airfield: str | None = None, position: dict | None = None,
+                              start: str = "air", airfield: str | None = None, parking_ids: list[int] | None = None, position: dict | None = None,
                               altitude_m: float | None = None, speed_kmh: float | None = None,
                               skill_level: str | None = None, client: bool = False,
                               loadout_name: str | None = None, default_loadout: bool = False,
@@ -370,14 +413,14 @@ def create_antiship_flight_v2(mission_id: str, country_name: str, aircraft_type:
     return _attack_flight(mission_id, "AntishipStrike", country_name, aircraft_type,
                           _kw(group_name, group_size, start, airfield, position, altitude_m, speed_kmh, skill_level,
                               client, loadout_name, default_loadout, route, land_at, frequency_mhz, callsign,
-                              late_activation), mk, "Antiship")
+                              late_activation, parking_ids), mk, "Antiship")
 
 
 @_common
 def create_sead_flight_v2(mission_id: str, country_name: str, aircraft_type: str,
                           target_group: str | None = None, target_area: dict | None = None,
                           engage_range_km: float = 60, group_name: str | None = None, group_size: int = 2,
-                          start: str = "air", airfield: str | None = None, position: dict | None = None,
+                          start: str = "air", airfield: str | None = None, parking_ids: list[int] | None = None, position: dict | None = None,
                           altitude_m: float | None = None, speed_kmh: float | None = None,
                           skill_level: str | None = None, client: bool = False, loadout_name: str | None = None,
                           default_loadout: bool = False, route: list[dict] | None = None,
@@ -387,7 +430,7 @@ def create_sead_flight_v2(mission_id: str, country_name: str, aircraft_type: str
     m, g, alt, spd = build_flight(mission_id, "SEAD", country_name, aircraft_type,
                                   **_kw(group_name, group_size, start, airfield, position, altitude_m, speed_kmh,
                                         skill_level, client, loadout_name, default_loadout, route, land_at,
-                                        frequency_mhz, callsign, late_activation))
+                                        frequency_mhz, callsign, late_activation, parking_ids))
     if target_group:
         tg = find_group(m, target_group)[3]
         p = _wp(m, g, tg.units[0].position.point_from_heading(0, 0), alt, spd, "SEAD")
@@ -406,7 +449,7 @@ def create_sead_flight_v2(mission_id: str, country_name: str, aircraft_type: str
 @_common
 def create_awacs_flight_v2(mission_id: str, country_name: str, aircraft_type: str, orbit_start: dict,
                            orbit_end: dict | None = None, group_name: str | None = None, group_size: int = 1,
-                           start: str = "air", airfield: str | None = None, position: dict | None = None,
+                           start: str = "air", airfield: str | None = None, parking_ids: list[int] | None = None, position: dict | None = None,
                            altitude_m: float | None = 9000, speed_kmh: float | None = 600,
                            skill_level: str | None = None, client: bool = False, loadout_name: str | None = None,
                            default_loadout: bool = False, route: list[dict] | None = None,
@@ -417,7 +460,7 @@ def create_awacs_flight_v2(mission_id: str, country_name: str, aircraft_type: st
     m, g, alt, spd = build_flight(mission_id, "AWACS", country_name, aircraft_type,
                                   **_kw(group_name, group_size, start, airfield, position or orbit_start, altitude_m,
                                         speed_kmh, skill_level, client, loadout_name, default_loadout, route, land_at,
-                                        frequency_mhz, callsign, late_activation))
+                                        frequency_mhz, callsign, late_activation, parking_ids))
     if immortal:
         g.points[0].tasks.append(task.SetImmortalCommand())
     if invisible:
@@ -431,7 +474,7 @@ def create_awacs_flight_v2(mission_id: str, country_name: str, aircraft_type: st
 def create_refuel_flight_v2(mission_id: str, country_name: str, aircraft_type: str, orbit_start: dict,
                             orbit_end: dict | None = None, tacan_channel: int | None = 1, tacan_band: str = "X",
                             tacan_callsign: str = "TKR", group_name: str | None = None, group_size: int = 1,
-                            start: str = "air", airfield: str | None = None, position: dict | None = None,
+                            start: str = "air", airfield: str | None = None, parking_ids: list[int] | None = None, position: dict | None = None,
                             altitude_m: float | None = 6000, speed_kmh: float | None = 550,
                             skill_level: str | None = None, client: bool = False, loadout_name: str | None = None,
                             default_loadout: bool = False, route: list[dict] | None = None,
@@ -446,7 +489,7 @@ def create_refuel_flight_v2(mission_id: str, country_name: str, aircraft_type: s
     m, g, alt, spd = build_flight(mission_id, "Refueling", country_name, aircraft_type,
                                   **_kw(group_name, group_size, start, airfield, position or orbit_start, altitude_m,
                                         speed_kmh, skill_level, client, loadout_name, default_loadout, route, land_at,
-                                        frequency_mhz, callsign, late_activation))
+                                        frequency_mhz, callsign, late_activation, parking_ids))
     if tacan_channel:
         g.points[0].tasks.append(task.ActivateBeaconCommand(tacan_channel, tacan_band, tacan_callsign, True,
                                                             g.units[0].id, True))
@@ -462,7 +505,7 @@ def create_refuel_flight_v2(mission_id: str, country_name: str, aircraft_type: s
 @_common
 def create_recon_flight_v2(mission_id: str, country_name: str, aircraft_type: str, recon_points: list[dict],
                            group_name: str | None = None, group_size: int = 1, start: str = "air",
-                           airfield: str | None = None, position: dict | None = None,
+                           airfield: str | None = None, parking_ids: list[int] | None = None, position: dict | None = None,
                            altitude_m: float | None = None, speed_kmh: float | None = None,
                            skill_level: str | None = None, client: bool = False, loadout_name: str | None = None,
                            default_loadout: bool = False, route: list[dict] | None = None,
@@ -472,7 +515,7 @@ def create_recon_flight_v2(mission_id: str, country_name: str, aircraft_type: st
     m, g, alt, spd = build_flight(mission_id, "Reconnaissance", country_name, aircraft_type,
                                   **_kw(group_name, group_size, start, airfield, position or recon_points[0],
                                         altitude_m, speed_kmh, skill_level, client, loadout_name, default_loadout,
-                                        route, land_at, frequency_mhz, callsign, late_activation))
+                                        route, land_at, frequency_mhz, callsign, late_activation, parking_ids))
     for i, p in enumerate(recon_points, 1):
         _wp(m, g, p, alt, spd, f"Recon {i}")
     _finish(m, g, alt, spd, land_at)
@@ -483,7 +526,7 @@ def create_recon_flight_v2(mission_id: str, country_name: str, aircraft_type: st
 def create_afac_flight_v2(mission_id: str, country_name: str, aircraft_type: str, orbit_point: dict,
                           target_group: str | None = None, fac_frequency_mhz: float = 30.0,
                           fac_modulation: str = "FM", fac_callsign: int = 1, group_name: str | None = None,
-                          group_size: int = 1, start: str = "air", airfield: str | None = None,
+                          group_size: int = 1, start: str = "air", airfield: str | None = None, parking_ids: list[int] | None = None,
                           position: dict | None = None, altitude_m: float | None = 4000,
                           speed_kmh: float | None = None, skill_level: str | None = None, client: bool = False,
                           loadout_name: str | None = None, default_loadout: bool = False,
@@ -494,7 +537,7 @@ def create_afac_flight_v2(mission_id: str, country_name: str, aircraft_type: str
     m, g, alt, spd = build_flight(mission_id, "AFAC", country_name, aircraft_type,
                                   **_kw(group_name, group_size, start, airfield, position or orbit_point, altitude_m,
                                         speed_kmh, skill_level, client, loadout_name, default_loadout, route, land_at,
-                                        frequency_mhz, callsign, late_activation))
+                                        frequency_mhz, callsign, late_activation, parking_ids))
     mod = task.Modulation.FM if fac_modulation.upper() == "FM" else task.Modulation.AM
     p = _wp(m, g, orbit_point, alt, spd, "FAC")
     if target_group:
@@ -507,45 +550,131 @@ def create_afac_flight_v2(mission_id: str, country_name: str, aircraft_type: str
     return _result(mission_id, m, g)
 
 
+def _troop_lift(m, g, troop_groups: list[str], pickup_position: dict, dropoff_position: dict,
+               pickup_radius: float, landing_offset_m: float, board_specific_unit: bool,
+               speed_kmh: float | None, altitude_m: float | None) -> dict[str, Any]:
+    """Helicopter troop lift in the form ED's own missions use (checked against the shipped missions):
+    Embarking (pickup) + Disembarking (drop) on the helicopter, EmbarkToTransport on the troops,
+    groupsForEmbarking with 1-based keys, distribution {lead unit id: {1: gid}}, distributionFlag false,
+    no troop-side DisembarkFromTransport."""
+    from .route import _make_point
+    if not g.units[0].unit_type.helicopter:
+        raise ValueError("Only helicopters can lift troops in DCS (Embarking/Disembarking are helicopter tasks).")
+    if not troop_groups:
+        raise ValueError("troop_groups: name at least one ground group.")
+    if not 0 <= landing_offset_m < pickup_radius:
+        raise ValueError("landing_offset_m must be smaller than pickup_radius, or the troops cannot reach the helicopter.")
+    troops = []
+    for name in troop_groups:
+        _s, _c, cat, tg = find_group(m, name)
+        if cat != "vehicle":
+            raise ValueError(f"'{name}' is not a ground group.")
+        troops.append(tg)
+    pk, dp = to_point(m, pickup_position), to_point(m, dropoff_position)
+    land = pk.point_from_heading(pk.heading_between_point(dp), landing_offset_m) if landing_offset_m else pk
+    ids = {i: tg.id for i, tg in enumerate(troops, 1)}
+    # Troops: walk to the pickup point (if not already there) and wait to board
+    for tg in troops:
+        wp = tg.points[-1] if tg.points else None
+        if wp is None or wp.position.distance_to_point(pk) > 1:
+            wp = _make_point(m, "vehicle", tg, {"x": pk.x, "y": pk.y}, None, None, None, "Board", None, None)
+            tg.points.append(wp)
+        wp.tasks = [t for t in wp.tasks if getattr(t, "id", None) != "EmbarkToTransport"]
+        et = task.EmbarkToTransport(pk, int(pickup_radius))
+        et.params = {"x": pk.x, "y": pk.y, "zoneRadius": int(pickup_radius)}
+        if board_specific_unit:
+            et.params["selectedType"] = g.units[0].type
+        wp.tasks.append(et)
+    # Helicopter: pickup and drop waypoints, inserted before a final landing
+    last = g.points[-1] if g.points else None
+    tail = g.points.pop() if last is not None and last.type == "Land" and len(g.points) > 1 else None
+    ref = g.points[-1]
+    spd = speed_kmh if speed_kmh is not None else (ref.speed * 3.6 if ref.speed else 150)
+    alt = altitude_m if altitude_m is not None else (ref.alt if ref.alt and ref.type == "Turning Point" else 100)
+    p1 = _wp(m, g, land, alt, spd, "Pickup")
+    emb = task.Embarking(land)
+    emb.params = {"x": land.x, "y": land.y, "duration": 300, "durationFlag": False, "groupsForEmbarking": dict(ids),
+                  "distributionFlag": False, "distribution": {g.units[0].id: dict(ids)}, "onStartMission": False}
+    p1.tasks.append(emb)
+    p2 = _wp(m, g, dp, alt, spd, "Drop")
+    dis = task.Disembarking(dp)
+    dis.params = {"x": dp.x, "y": dp.y, "groupsForEmbarking": dict(ids)}
+    p2.tasks.append(dis)
+    if tail is not None:
+        g.points.append(tail)
+    return {"transport": str(g.name), "troops": [str(t.name) for t in troops],
+            "pickup_waypoint": g.points.index(p1), "dropoff_waypoint": g.points.index(p2),
+            "landing_offset_m": landing_offset_m, "pickup_radius_m": pickup_radius,
+            "landing_point": {"x": round(land.x, 1), "y": round(land.y, 1)},
+            "boards": g.units[0].type if board_specific_unit else "any transport",
+            "transit_speed_kmh": round(spd), "transit_altitude_m": alt}
+
+
+@mcp.tool()
+def make_troop_transport(mission_id: str, transport_group: str, troop_groups: list[str], pickup_position: dict,
+                         dropoff_position: dict, pickup_radius: float = 200, landing_offset_m: float = 100,
+                         board_specific_unit: bool = False, transit_speed_kmh: float | None = None,
+                         transit_altitude_m: float | None = None) -> dict[str, Any]:
+    """Wire a complete AI helicopter troop lift: the helicopter picks troop_groups up at pickup_position and
+    drops them at dropoff_position.
+
+    Adds a pickup waypoint (Embarking) and a drop waypoint (Disembarking) to the helicopter, before its final
+    landing if it has one, and an EmbarkToTransport wait point at pickup_position to every troop group.
+    The helicopter lands landing_offset_m from the troops towards the drop point, inside pickup_radius:
+    landing exactly on the troops makes the AI balk. board_specific_unit=True lets the troops board only this
+    helicopter type. Speed/altitude default to the helicopter's previous waypoint.
+    """
+    m = touch(mission_id)
+    _s, _c, cat, g = find_group(m, transport_group)
+    if cat != "helicopter":
+        raise ValueError(f"'{transport_group}' is not a helicopter group.")
+    return _troop_lift(m, g, troop_groups, pickup_position, dropoff_position, pickup_radius, landing_offset_m,
+                       board_specific_unit, transit_speed_kmh, transit_altitude_m)
+
+
 @_common
 def create_transport_flight(mission_id: str, country_name: str, aircraft_type: str, destination: dict | None = None,
-                            destination_airfield: str | None = None, embark_group: str | None = None,
+                            destination_airfield: str | None = None, embark_group: str | list[str] | None = None,
                             pickup_point: dict | None = None, group_name: str | None = None, group_size: int = 1,
-                            start: str = "cold", airfield: str | None = None, position: dict | None = None,
-                            altitude_m: float | None = None, speed_kmh: float | None = None,
-                            skill_level: str | None = None, client: bool = False, loadout_name: str | None = None,
-                            default_loadout: bool = False, route: list[dict] | None = None,
-                            land_at: str | None = None, frequency_mhz: float | None = None,
-                            callsign: str | None = None, late_activation: bool = False) -> dict[str, Any]:
-    """Transport. With embark_group (helicopters): pick up at pickup_point, drop off at destination.
-
-    The troops need make_troop_transport first.
+                            start: str = "cold", airfield: str | None = None, parking_ids: list[int] | None = None,
+                            position: dict | None = None, altitude_m: float | None = None,
+                            speed_kmh: float | None = None, skill_level: str | None = None, client: bool = False,
+                            loadout_name: str | None = None, default_loadout: bool = False,
+                            route: list[dict] | None = None, land_at: str | None = None,
+                            frequency_mhz: float | None = None, callsign: str | None = None,
+                            late_activation: bool = False, pickup_radius: float = 200,
+                            landing_offset_m: float = 100, board_specific_unit: bool = False) -> dict[str, Any]:
+    """Transport flight. With embark_group (one ground group or a list; helicopters only) it becomes a complete
+    troop lift: pickup at pickup_point (default: where the first troop group stands), drop at destination
+    (see make_troop_transport for pickup_radius, landing_offset_m, board_specific_unit).
+    destination_airfield / land_at may be an airfield, FARP or ship.
     """
     m, g, alt, spd = build_flight(mission_id, "Transport", country_name, aircraft_type,
                                   **_kw(group_name, group_size, start, airfield, position, altitude_m, speed_kmh,
                                         skill_level, client, loadout_name, default_loadout, route,
-                                        land_at or destination_airfield, frequency_mhz, callsign, late_activation))
+                                        land_at or destination_airfield, frequency_mhz, callsign, late_activation,
+                                        parking_ids))
+    lift = None
     if embark_group:
-        if not g.units[0].unit_type.helicopter:
-            raise ValueError("Only helicopters can pick up troops.")
-        eg = find_group(m, embark_group)[3]
-        pick = to_point(m, pickup_point) if pickup_point else eg.units[0].position
-        p1 = _wp(m, g, pick, 0, spd, "Pickup")
-        p1.tasks.append(task.Embarking(pick, [eg.id], {g.units[0].id: [eg.id]}))
-        eg.points[0].tasks.append(task.EmbarkToTransport(pick, 200))
-        if destination:
-            dp = to_point(m, destination)
-            p2 = _wp(m, g, dp, 0, spd, "Drop")
-            p2.tasks.append(task.Disembarking(dp, [eg.id]))
+        troops = [embark_group] if isinstance(embark_group, str) else list(embark_group)
+        if destination is None:
+            raise ValueError("A troop lift needs destination (the drop point).")
+        first = find_group(m, troops[0])[3]
+        pick = pickup_point or {"x": first.units[0].position.x, "y": first.units[0].position.y}
+        lift = _troop_lift(m, g, troops, pick, destination, pickup_radius, landing_offset_m, board_specific_unit,
+                           spd, altitude_m if altitude_m is not None else 100)
     elif destination:
         _wp(m, g, destination, alt, spd, "Destination")
     _finish(m, g, alt, spd, land_at or destination_airfield)
-    return _result(mission_id, m, g)
+    out = _result(mission_id, m, g)
+    if lift:
+        out["troop_lift"] = lift
+    return out
 
 
 @_common
 def create_untasked_flight(mission_id: str, country_name: str, aircraft_type: str, group_name: str | None = None,
-                           group_size: int = 1, start: str = "cold", airfield: str | None = None,
+                           group_size: int = 1, start: str = "cold", airfield: str | None = None, parking_ids: list[int] | None = None,
                            position: dict | None = None, altitude_m: float | None = None,
                            speed_kmh: float | None = None, skill_level: str | None = None, client: bool = False,
                            loadout_name: str | None = None, default_loadout: bool = False,
@@ -556,7 +685,7 @@ def create_untasked_flight(mission_id: str, country_name: str, aircraft_type: st
     m, g, alt, spd = build_flight(mission_id, "Nothing", country_name, aircraft_type,
                                   **_kw(group_name, group_size, start, airfield, position, altitude_m, speed_kmh,
                                         skill_level, client, loadout_name, default_loadout, route, land_at,
-                                        frequency_mhz, callsign, late_activation))
+                                        frequency_mhz, callsign, late_activation, parking_ids))
     g.uncontrolled = uncontrolled
     _finish(m, g, alt, spd, land_at)
     return _result(mission_id, m, g)

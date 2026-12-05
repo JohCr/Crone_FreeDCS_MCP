@@ -8,6 +8,7 @@ from typing import Any
 import dcs
 from dcs import unit as dunit
 from dcs.unitgroup import VehicleGroup
+from dcs.point import PointAction
 
 from .. import ed_data
 from ..core import (country, find_group, find_unit, group_dict, mcp, mission, side_of_country, to_point, touch,
@@ -49,6 +50,61 @@ def add_vehicle_group(mission_id: str, country_name: str, unit_type_id: str, pos
         g.set_skill(skill(skill_level))
     g.late_activation, g.hidden = late_activation, hidden
     return _info(m, g)
+
+
+_NO_RAILWAY = {"Afghanistan", "MarianaIslands", "MarianaIslandsWWII"}
+
+
+@mcp.tool()
+def add_train(mission_id: str, country_name: str, position: dict, wagons: list[str],
+              group_name: str | None = None, heading_deg: float = 0, speed_kmh: float = 20,
+              route: list[dict] | None = None, skill_level: str | None = None,
+              late_activation: bool = False) -> dict[str, Any]:
+    """Place a train: one unit of type 'Train' carrying its cars in order from the front, as ED's missions do.
+
+    wagons: locomotives and wagons from list_unit_types('train'), e.g. ['ES44AH', 'Wellcarnsc', 'Coach cargo'].
+    Every train in ED's missions leads with a locomotive. All waypoints are 'On Railroads'; route is a list of
+    {position, speed_kmh?}; add_waypoint adds more (they keep the previous speed). Starts at 20 km/h, as in the editor.
+
+    DCS puts the train onto the railway nearest each waypoint when the mission runs, however far away that is.
+    This server has no railway data: give positions on a railway you know. Maps without railways refuse trains.
+    """
+    from ..core import RAILWAY_CARS
+    m = touch(mission_id)
+    th = m.terrain.__class__.__name__
+    if th in _NO_RAILWAY:
+        raise ValueError(f"{th} has no railway; DCS cannot run a train there.")
+    if not wagons:
+        raise ValueError("wagons: give at least the locomotive, e.g. ['Locomotive'] (list_unit_types('train')).")
+    bad = [w for w in wagons if w not in RAILWAY_CARS]
+    if bad:
+        raise ValueError(f"Not railway cars: {bad}. Known: {sorted(RAILWAY_CARS)}")
+    ctry = country(m, country_name)
+    p = to_point(m, position)
+    g = m.vehicle_group(ctry, unique_group_name(m, group_name or "Train"), unit_type("vehicle", "Train"), p,
+                        heading=heading_deg, move_formation=PointAction.OnRailroads)
+    u = g.units[0]
+    u.wagons = {i: w for i, w in enumerate(wagons, 1)}
+    if skill_level:
+        u.skill = skill(skill_level)
+    wp0 = g.points[0]
+    wp0.type, wp0.action, wp0.speed = "On Railroads", PointAction.OnRailroads, speed_kmh / 3.6
+    g.late_activation = late_activation
+    from .route import _make_point
+    for w in route or []:
+        g.points.append(_make_point(m, "vehicle", g, w["position"], None, w.get("speed_kmh"), "on_railroads",
+                                    w.get("name"), None, None))
+    s_, c_, cat, gg = find_group(m, str(g.name))
+    d = group_dict(s_, c_, cat, gg)
+    warnings = []
+    if RAILWAY_CARS[wagons[0]] != "locomotive":
+        warnings.append(f"The first car '{wagons[0]}' is not a locomotive; ED's trains always lead with one.")
+    d["train"] = {"wagons": wagons, "speed_kmh": speed_kmh,
+                  "caution": "DCS snaps the train to the nearest railway at each waypoint; this server cannot "
+                             "check where the rails are."}
+    if warnings:
+        d["warnings"] = warnings
+    return d
 
 
 @mcp.tool()
@@ -352,9 +408,9 @@ def set_livery(mission_id: str, group_name: str, livery_id: str, unit_name: str 
 
 
 @mcp.tool()
-def make_troop_transport(mission_id: str, group_name: str, transportable: bool = True) -> dict[str, Any]:
-    """Mark an infantry/ground group as 'transportable' so helicopters can pick it up with an
-    Embarking task (Mission Editor checkbox 'Transportable')."""
+def set_transportable(mission_id: str, group_name: str, transportable: bool = True) -> dict[str, Any]:
+    """Set the Mission Editor checkbox 'Transportable' on the units of a ground group (for player
+    helicopters that load troops via the F10 menu). AI lifts do not need it: use make_troop_transport."""
     m = touch(mission_id)
     _s, _c, cat, g = find_group(m, group_name)
     if cat != "vehicle":

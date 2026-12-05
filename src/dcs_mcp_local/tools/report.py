@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import functools
+import os
 from collections import Counter, defaultdict
 from typing import Any
 
@@ -24,6 +26,152 @@ def _refs(obj) -> list[tuple[str, Any]]:
     """All (key, value) pairs of a condition/action as a dict."""
     d = obj.dict() if hasattr(obj, "dict") else {}
     return list(d.items())
+
+
+OFF_MAP_KM = 100
+
+
+@functools.lru_cache(maxsize=None)
+def _map_extent(theater: str) -> tuple[float, float, float, float]:
+    """(x0, x1, y0, y1) of a map. pydcs' bounds are wrong for several maps (swapped on Normandy, hundreds
+    of km short on Falklands/Germany/PersianGulf), so they are joined with the box around all airfields."""
+    from ..core import terrain_class
+    t = terrain_class(theater)()
+    b = t.bounds
+    xs, ys = [b.bottom, b.top], [b.left, b.right]
+    for a in t.airport_list():
+        xs.append(a.position.x)
+        ys.append(a.position.y)
+    return min(xs), max(xs), min(ys), max(ys)
+
+
+def _off_map_km(m, p) -> float:
+    """How far a point lies outside the map (0 inside)."""
+    x0, x1, y0, y1 = _map_extent(m.terrain.__class__.__name__)
+    dx = max(x0 - p.x, 0, p.x - x1)
+    dy = max(y0 - p.y, 0, p.y - y1)
+    return (dx * dx + dy * dy) ** 0.5 / 1000
+
+
+@functools.lru_cache(maxsize=1)
+def _livery_index() -> dict[str, set[str]]:
+    """lower-case unit folder -> lower-case livery ids (folder names and .zip stems) from every place DCS
+    reads liveries: Bazar, CoreMods, Mods (aircraft, tech, campaigns) and Saved Games (Liveries, Mods).
+    Scanned directly: pydcs skips <DCS>/Mods/aircraft and drops liveries whose description it cannot parse."""
+    from .. import paths
+    idx: dict[str, set[str]] = defaultdict(set)
+
+    def scan(liveries: str) -> None:
+        if not os.path.isdir(liveries):
+            return
+        for unit in os.listdir(liveries):
+            ud = os.path.join(liveries, unit)
+            if os.path.isdir(ud):
+                for lv in os.listdir(ud):
+                    idx[unit.lower()].add((lv[:-4] if lv.lower().endswith(".zip") else lv).lower())
+
+    def scan_mods(root: str) -> None:
+        if os.path.isdir(root):
+            for mod in os.listdir(root):
+                scan(os.path.join(root, mod, "Liveries"))
+    inst = paths.install_dir()
+    if inst:
+        scan(os.path.join(inst, "Bazar", "Liveries"))
+        scan(os.path.join(inst, "Mods", "tech", "WWII Units", "Liveries"))
+        for sub in (("CoreMods", "aircraft"), ("CoreMods", "WWII Units"), ("CoreMods", "tech"),
+                    ("Mods", "aircraft"), ("Mods", "tech"), ("Mods", "campaigns")):
+            scan_mods(os.path.join(inst, *sub))
+    try:
+        sg = paths.saved_games_dir()
+        scan(os.path.join(sg, "Liveries"))
+        scan_mods(os.path.join(sg, "Mods", "aircraft"))
+        scan_mods(os.path.join(sg, "Mods", "tech"))
+    except Exception:
+        pass
+    return dict(idx)
+
+
+def _installed_liveries(type_id: str) -> set[str] | None:
+    """Livery ids installed for a type; None when nothing is known (no installation, unknown folder)."""
+    from ..core import any_unit_type
+    try:
+        _cat, t = any_unit_type(type_id)
+    except ValueError:
+        return None
+    idx = _livery_index()
+    names = {str(getattr(t, "livery_name", None) or t.id).lower(), str(t.id).lower()}
+    found = set().union(*(idx.get(n, set()) for n in names))
+    return found or None
+
+
+@functools.lru_cache(maxsize=None)
+def _known_settings(type_id: str) -> dict[str, set[str]]:
+    """CLSID -> setting keys as they appear in the type's loadouts (DCS + Saved Games + mods)."""
+    from ..core import any_unit_type
+    out: dict[str, set[str]] = {}
+    try:
+        _cat, t = any_unit_type(type_id)
+        t.load_payloads()
+    except Exception:
+        return out
+    for pl in (getattr(t, "payloads", None) or {}).values():
+        for pyl in (pl.get("pylons") or {}).values():
+            if isinstance(pyl.get("settings"), dict):
+                out.setdefault(pyl.get("CLSID"), set()).update(map(str, pyl["settings"]))
+    return out
+
+
+def _num(v) -> float | None:
+    try:
+        return float(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _valid_laser_code(v) -> bool:
+    """DCS laser codes: 1111-1788, first digit 1, second 1-7, third and fourth 1-8."""
+    s = str(int(v)) if isinstance(v, (int, float)) and float(v).is_integer() else str(v)
+    return (len(s) == 4 and s.isdigit() and s[0] == "1" and "1" <= s[1] <= "7"
+            and all("1" <= c <= "8" for c in s[2:]))
+
+
+_LUA51 = None
+
+
+def lua_syntax_error(code: str, name: str) -> str | None:
+    """Compile (not run) a script with Lua 5.1, the version DCS uses. Returns the error or None."""
+    global _LUA51
+    if _LUA51 is None:
+        from lupa import lua51
+        _LUA51 = lua51.LuaRuntime()
+    fn, err = _LUA51.eval("function(c, n) local f, e = loadstring(c, n) return f ~= nil, e end")(code, name)
+    return None if fn else str(err)
+
+
+def _scripts(m) -> list[tuple[str, str]]:
+    """(where, code) of every DO SCRIPT text, DO SCRIPT FILE and the init script."""
+    out = []
+    files = (getattr(m.map_resource, "files", {}) or {}).get("DEFAULT", {})
+
+    def from_file(where, key):
+        path = files.get(key)
+        if path and os.path.exists(path) and path.lower().endswith(".lua"):
+            with open(path, "rb") as f:
+                out.append((f"{where} ({os.path.basename(path)})", f.read().decode("utf-8", "replace")))
+    for i, t in enumerate(m.triggerrules.triggers):
+        for a in t.actions:
+            d = a.dict()
+            if d.get("predicate") == "a_do_script":
+                txt = getattr(getattr(a, "text", None), "str", None)
+                txt = txt() if callable(txt) else (txt if txt is not None else str(getattr(a, "text", "")))
+                out.append((f"Trigger {i} '{t.comment}' DO SCRIPT", txt))
+            elif d.get("predicate") == "a_do_script_file":
+                from_file(f"Trigger {i} '{t.comment}' DO SCRIPT FILE", d.get("file"))
+    if getattr(m, "init_script", None):
+        out.append(("Init script", str(m.init_script)))
+    if getattr(m, "init_script_file", None):
+        from_file("Init script file", getattr(m.init_script_file, "key", m.init_script_file))
+    return out
 
 
 def _checks(m) -> tuple[list[dict], list[dict]]:
@@ -70,6 +218,68 @@ def _checks(m) -> tuple[list[dict], list[dict]]:
                 if s.get("available") and u.alt < s["elevation_m"] + 50:
                     err("air_start_below_terrain", f"{u.name} starts at {u.alt} m, terrain is {s['elevation_m']} m.",
                         group=str(g.name))
+
+    # Groups far outside the map
+    for side, c, cat, g in groups:
+        km = max((_off_map_km(m, u.position) for u in g.units), default=0)
+        if km > OFF_MAP_KM:
+            warn("group_off_map", f"Group {g.name} is about {km:.0f} km outside the {th} map area (pydcs bounds "
+                                  f"joined with the airfields; limit {OFF_MAP_KM} km).", group=str(g.name))
+
+    # Liveries that are not installed
+    for side, c, cat, g in groups:
+        if cat == "static":
+            continue
+        for u in g.units:
+            lid = getattr(u, "livery_id", None)
+            if not lid:
+                continue
+            have = _installed_liveries(u.type)
+            if have is not None and str(lid).lower() not in have:
+                warn("livery_not_installed", f"{u.name} ({u.type}) uses livery '{lid}', which is not installed "
+                                             f"here; DCS shows the default livery instead.", group=str(g.name))
+                break
+
+    # Starting fuel and weapon settings
+    for side, c, cat, g in groups:
+        if cat not in ("plane", "helicopter"):
+            continue
+        for u in g.units:
+            fmax = _num(getattr(u.unit_type, "fuel_max", None))
+            fuel = _num(getattr(u, "fuel", None))  # older missions store it as a string
+            if fmax and fuel is not None:
+                if fuel <= 0 and not getattr(g, "uncontrolled", False):
+                    warn("fuel_empty", f"{u.name} starts with no internal fuel.", group=str(g.name))
+            known = None
+            for n, pyl in (u.pylons or {}).items():
+                st = pyl.get("settings") if isinstance(pyl, dict) else None
+                if not isinstance(st, dict) or not st:
+                    continue
+                for k, v in st.items():
+                    k = str(k)
+                    if k == "laser_code" and not _valid_laser_code(v):
+                        err("weapon_laser_code", f"{u.name} pylon {n}: laser code {v} is invalid (1111-1788, "
+                                                 f"digits 2-4 from 1 to 8; second digit at most 7).",
+                            group=str(g.name))
+                    elif ("delay" in k or "altitude" in k) and (_num(v) or 0) < 0:
+                        err("weapon_fuze_value", f"{u.name} pylon {n}: {k} = {v} is negative.", group=str(g.name))
+                    elif k.startswith("NFP_fuze_type") and not isinstance(v, str):
+                        warn("weapon_fuze_value", f"{u.name} pylon {n}: {k} should be a fuze name, got {v!r}.",
+                             group=str(g.name))
+                known = _known_settings(u.type) if known is None else known
+                ks = known.get(pyl.get("CLSID"))
+                if ks is None:
+                    continue
+                extra = sorted(str(k) for k in st if str(k) not in ks)
+                if extra:
+                    warn("weapon_settings_unknown", f"{u.name} pylon {n}: settings {extra} do not appear in any "
+                                                    f"loadout of this weapon ({sorted(ks)}).", group=str(g.name))
+
+    # Lua scripts: syntax (compiled with Lua 5.1 like DCS, not run)
+    for where, code in _scripts(m):
+        e = lua_syntax_error(code, where)
+        if e:
+            err("lua_syntax", f"{where}: {e}")
 
     # Flights
     tacans: dict[tuple, list[str]] = defaultdict(list)
@@ -187,6 +397,9 @@ def _checks(m) -> tuple[list[dict], list[dict]]:
 @mcp.tool()
 def validate(mission_id: str) -> dict[str, Any]:
     """Quick check: duplicate names, ships on land, units in water, air starts below terrain,
+    groups more than 100 km off the map, liveries that are not installed, aircraft starting with an empty tank,
+    laser codes and fuze values in weapon settings, setting keys no loadout of the weapon uses,
+    Lua syntax of DO SCRIPT / DO SCRIPT FILE / init script (Lua 5.1, not run),
     parking spots used twice, FARP capacity, client frequencies, TACAN/frequency clashes,
     references in tasks/triggers/goals to missing groups, units, zones."""
     m = mission(mission_id)
@@ -194,6 +407,15 @@ def validate(mission_id: str) -> dict[str, Any]:
     groups = list(iter_groups(m))
     return {"ok": not errors, "errors": errors, "warnings": warnings, "group_count": len(groups),
             "unit_count": sum(len(g.units) for *_r, g in groups)}
+
+
+def _fuel(u) -> dict[str, Any] | None:
+    fmax = _num(getattr(u.unit_type, "fuel_max", None))
+    fuel = _num(getattr(u, "fuel", None))
+    if fuel is None:
+        return None
+    return {"kg": round(fuel), "max_kg": round(fmax) if fmax else None,
+            "percent": round(100 * fuel / fmax) if fmax else None}
 
 
 @mcp.tool()
@@ -214,6 +436,7 @@ def mission_report(mission_id: str) -> dict[str, Any]:
             "start": route[0]["type"] if route else None, "airdrome_id": route[0]["airdrome_id"] if route else None,
             "human": u0.skill.value if u0.skill in (dunit.Skill.Client, dunit.Skill.Player) else "AI",
             "armed": any(u.pylons for u in g.units), "waypoints": len(route),
+            "fuel": _fuel(u0),
             "route_km": round(sum(p.get("leg_km", 0) for p in route), 1),
             "frequency_mhz": getattr(g, "frequency", None),
             "tasks": sorted({t["id"] for p in route for t in p["tasks"]}),

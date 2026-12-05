@@ -18,7 +18,7 @@ from dcs import lua, mapping
 from dcs.terrain.terrain import Terrain
 from mcp.server.mcpserver import MCPServer
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 mcp = MCPServer(
     "dcs-mcp-local",
@@ -96,6 +96,20 @@ def terrain_class(name: str) -> type[Terrain]:
     if key in aliases and aliases[key] in classes:
         return classes[aliases[key]]
     raise ValueError(f"Unknown terrain '{name}'. Known: {sorted(c.__name__ for c in classes.values())}")
+
+
+class _Train(dcs.unittype.VehicleType):
+    id = "Train"
+    name = "Train"
+    detection_range = 0
+    threat_range = 0
+    air_weapon_dist = 0
+
+
+dcs.vehicles.vehicle_map.setdefault("Train", _Train)
+
+RAILWAY_CARS = {**{c.id: "locomotive" for c in vars(dcs.vehicles.Locomotive).values() if isinstance(c, type)},
+                **{c.id: "wagon" for c in vars(dcs.vehicles.Carriage).values() if isinstance(c, type)}}
 
 
 def unit_maps() -> dict[str, dict[str, Any]]:
@@ -440,7 +454,17 @@ def _fill_mission_defaults(mission: dict) -> bool:
                             if k not in u:
                                 u[k] = v
                                 changed = True
+    # Older missions: message actions written before the 'clear view' checkbox existed (DCS default: off)
+    for rule in (mission.get("trigrules") or {}).values():
+        for a in ((rule or {}).get("actions") or {}).values() if isinstance(rule, dict) else []:
+            if isinstance(a, dict) and a.get("predicate") in _CLEARVIEW_ACTIONS and "clearview" not in a:
+                a["clearview"] = False
+                changed = True
     return changed
+
+
+_CLEARVIEW_ACTIONS = ("a_out_text_delay", "a_out_text_delay_s", "a_out_text_delay_c", "a_out_text_delay_g",
+                      "a_out_text_delay_u")
 
 
 _TEXT_FIELDS = ("descriptionText", "descriptionBlueTask", "descriptionRedTask", "descriptionNeutralsTask", "sortie")

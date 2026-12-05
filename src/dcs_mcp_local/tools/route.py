@@ -141,7 +141,7 @@ _WP_TYPES = {
     "cone": ("Turning Point", PointAction.Cone),
     "diamond": ("Turning Point", PointAction.Diamond),
     "line_abreast": ("Turning Point", PointAction.LineAbreast),
-    "on_railroads": ("Turning Point", PointAction.OnRailroads),
+    "on_railroads": ("On Railroads", PointAction.OnRailroads),
     "land_refuel_rearm": ("LandingReFuAr", PointAction.LandingReFuAr),
     "vee": ("Turning Point", PointAction.Vee),
     "echelon_left": ("Turning Point", PointAction.EchelonLeft),
@@ -156,10 +156,8 @@ def _make_point(m, cat: str, g, position: dict, altitude_m: float | None, speed_
     ref = g.points[-1] if g.points else None
     if cat in ("plane", "helicopter"):
         if wp_type == "land" and airfield:
-            ap = _airport(m, airfield)
-            mp = MovingPoint(ap.position)
-            mp.type, mp.action, mp.airdrome_id = "Land", PointAction.Landing, ap.id
-            mp.alt, mp.speed = 0, (speed_kmh or 300) / 3.6
+            from .read import land_point
+            mp = land_point(m, airfield, speed_kmh)
         else:
             mp = MovingPoint(p)
             mp.alt = altitude_m if altitude_m is not None else (ref.alt if ref and ref.alt else 2000)
@@ -171,7 +169,12 @@ def _make_point(m, cat: str, g, position: dict, altitude_m: float | None, speed_
     else:
         mp = MovingPoint(p)
         mp.alt = 0
-        mp.speed = (speed_kmh or (20 if cat == "vehicle" else 30)) / 3.6
+        train = cat == "vehicle" and g.units and g.units[0].type == "Train"
+        if train:
+            mp.speed = (speed_kmh / 3.6) if speed_kmh else (ref.speed if ref and ref.speed else 20 / 3.6)
+            wp_type = "on_railroads"
+        else:
+            mp.speed = (speed_kmh or (20 if cat == "vehicle" else 30)) / 3.6
         t, a = _WP_TYPES.get(wp_type or "off_road", _WP_TYPES["off_road"])
         mp.type, mp.action = t, a
     if name:
@@ -186,7 +189,7 @@ def add_waypoint(mission_id: str, group_name: str, position: dict | None = None,
                  alt_type: str | None = None, airfield: str | None = None) -> list[dict[str, Any]]:
     """Append a waypoint (or insert it at index).
 
-    waypoint_type: turning_point, fly_over, land (with airfield), off_road, on_road, cone, diamond, line_abreast,
+    waypoint_type: turning_point, fly_over, land (with airfield = airfield, FARP or ship), off_road, on_road, cone, diamond, line_abreast,
     vee, echelon_left, echelon_right. alt_type: BARO or RADIO. Without altitude/speed: values of the previous one.
     """
     m = touch(mission_id)
