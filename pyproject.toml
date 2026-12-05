@@ -1,0 +1,19 @@
+[project]
+name = "dcs-mcp-local"
+version = "0.1.0"
+description = "Eigener MCP-Server zum Offline-Bearbeiten von DCS-.miz-Missionen (pydcs + MCPServer)"
+requires-python = ">=3.13"
+dependencies = [
+    "mcp[cli]>=2.3.0",
+    "pydcs>=1.0.0",
+    "lupa>=2.8",
+    "global-land-mask>=1.0.0",
+    "numpy>=2.0",
+]
+
+[project.scripts]
+dcs-mcp-local = "dcs_mcp_local:main"
+
+[build-system]
+requires = ["uv_build>=0.12.21,<0.13.0"]
+build-backend = "uv_build"
