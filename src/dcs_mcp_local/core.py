@@ -18,7 +18,7 @@ from dcs import lua, mapping
 from dcs.terrain.terrain import Terrain
 from mcp.server.mcpserver import MCPServer
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 mcp = MCPServer(
     "dcs-mcp-local",
@@ -95,7 +95,7 @@ def terrain_class(name: str) -> type[Terrain]:
                "germanycw": "germanycoldwar", "falkland": "falklands", "normandy2": "normandy"}
     if key in aliases and aliases[key] in classes:
         return classes[aliases[key]]
-    raise ValueError(f"Unbekanntes Terrain '{name}'. Bekannt: {sorted(c.__name__ for c in classes.values())}")
+    raise ValueError(f"Unknown terrain '{name}'. Known: {sorted(c.__name__ for c in classes.values())}")
 
 
 def unit_maps() -> dict[str, dict[str, Any]]:
@@ -366,13 +366,170 @@ def lua_keys(v: Any) -> Any:
 # --------------------------------------------------------------------------- #
 # File round trip: read/write raw dicts
 # --------------------------------------------------------------------------- #
-def read_miz_tables(path: str) -> dict[str, Any]:
+def _lua_value(v: Any, depth: int = 0) -> Any:
+    """lupa value -> pydcs-style Python value (tables become dicts, integral keys become ints)."""
+    if depth > 60:
+        return None
+    if hasattr(v, "items") and type(v).__name__.startswith("_Lua"):
+        out = {}
+        for k, x in v.items():
+            if isinstance(k, float) and k.is_integer():
+                k = int(k)
+            out[k] = _lua_value(x, depth + 1)
+        return out
+    if callable(v):
+        return None
+    return v
+
+
+def _lupa_table(text: str, name: str) -> Any:
+    """Parse a Lua data file with real Lua, in an empty sandbox (no io/os, no globals)."""
+    from lupa import LuaRuntime  # type: ignore
+    rt = LuaRuntime(unpack_returned_tuples=True)
+    run = rt.eval("function(code) local env = {} local f, e = load(code, 'miz', 't', env) "
+                  "if not f then error(e) end f() return env end")
+    env = run(text)
+    if env[name] is None:
+        raise ValueError(f"Lua file defines no table '{name}'.")
+    return _lua_value(env[name])
+
+
+def parse_lua_table(text: str, name: str, repaired: list[str] | None = None) -> Any:
+    """pydcs' Lua parser first; if it fails (it only understands the ME's own formatting, not e.g.
+    `{ airports = {} }`), fall back to real Lua."""
+    try:
+        return lua.loads(text)[name]
+    except Exception:  # noqa: BLE001
+        value = _lupa_table(text, name)
+        if repaired is not None:
+            repaired.append(name)
+        return value
+
+
+def read_miz_tables(path: str, repaired: list[str] | None = None) -> dict[str, Any]:
     out: dict[str, Any] = {}
     with zipfile.ZipFile(path) as z:
         for name in ("mission", "options", "warehouses"):
             if name in z.namelist():
-                out[name] = lua.loads(z.read(name).decode("utf-8"))[name]
+                out[name] = parse_lua_table(z.read(name).decode("utf-8"), name, repaired)
     return out
+
+
+# Keys the Mission Editor always writes but hand-made or generated missions sometimes omit.
+# DCS fills them in itself; pydcs refuses to load without them.
+_POINT_DEFAULTS = {"formation_template": "", "ETA": 0, "ETA_locked": False, "speed_locked": True,
+                   "alt_type": "BARO", "action": "Turning Point", "type": "Turning Point"}
+_UNIT_DEFAULTS = {"heading": 0, "psi": 0, "skill": "Average"}
+
+
+def _fill_mission_defaults(mission: dict) -> bool:
+    changed = False
+    for side in (mission.get("coalition") or {}).values():
+        if not isinstance(side, dict):
+            continue
+        for ctry in (side.get("country") or {}).values():
+            for cat in ("plane", "helicopter", "vehicle", "ship"):
+                for g in ((ctry.get(cat) or {}).get("group") or {}).values():
+                    for pt in ((g.get("route") or {}).get("points") or {}).values():
+                        for k, v in _POINT_DEFAULTS.items():
+                            if k not in pt:
+                                pt[k] = v
+                                changed = True
+                    for u in (g.get("units") or {}).values():
+                        for k, v in _UNIT_DEFAULTS.items():
+                            if k not in u:
+                                u[k] = v
+                                changed = True
+    return changed
+
+
+_TEXT_FIELDS = ("descriptionText", "descriptionBlueTask", "descriptionRedTask", "descriptionNeutralsTask", "sortie")
+_ACTION_TEXT_KEYS = ("text", "radiotext", "comment")
+
+
+def _externalize_strings(mission: dict, dictionary: dict) -> bool:
+    """The ME keeps briefing and message texts in l10n/DEFAULT/dictionary and only stores DictKey_... ids in
+    the mission. Generated missions often write the text inline; pydcs then cannot resolve it. Move such
+    texts into the dictionary (DCS reads both forms, so the mission stays the same in DCS)."""
+    changed = False
+    next_id = int(mission.get("maxDictId") or 0)
+
+    def ext(holder: dict, key: str, label: str) -> None:
+        nonlocal changed, next_id
+        v = holder.get(key)
+        if v is None:
+            v = ""
+        if isinstance(v, str) and v not in dictionary:
+            next_id += 1
+            new_id = f"DictKey_{label}_{next_id}"
+            dictionary[new_id] = v
+            holder[key] = new_id
+            changed = True
+
+    for f in _TEXT_FIELDS:
+        ext(mission, f, f)
+    for rule in (mission.get("trigrules") or {}).values():
+        for act in (rule.get("actions") or {}).values() if isinstance(rule, dict) else []:
+            for k in _ACTION_TEXT_KEYS:
+                if k in act:
+                    ext(act, k, "ActionText")
+    if changed or "maxDictId" not in mission:
+        mission["maxDictId"] = next_id
+        changed = True
+    return changed
+
+
+def normalized_copy(path: str) -> tuple[str | None, list[str]]:
+    """Make a .miz loadable for pydcs without changing what it means in DCS. Writes a temp copy if needed:
+    Lua files pydcs' parser cannot read are re-serialized, missing defaults the ME always writes are added,
+    inline texts are moved into the dictionary. Returns (temp path or None, list of repairs)."""
+    repaired: list[str] = []
+    values: dict[str, Any] = {}
+    changed: set[str] = set()
+    with zipfile.ZipFile(path) as z:
+        names = z.namelist()
+        for entry in names:
+            base = entry.rsplit("/", 1)[-1]
+            if entry in ("mission", "options", "warehouses") or (
+                    entry.startswith("l10n/") and base in ("dictionary", "mapResource")):
+                text = z.read(entry).decode("utf-8", errors="replace")
+                try:
+                    values[entry] = lua.loads(text)[base]
+                except Exception:  # noqa: BLE001
+                    values[entry] = _lupa_table(text, base)
+                    changed.add(entry)
+                    repaired.append(f"{entry} (re-serialized)")
+        mission, options = values.get("mission"), values.get("options")
+        dict_entry = "l10n/DEFAULT/dictionary"
+        if isinstance(mission, dict):
+            if _fill_mission_defaults(mission):
+                changed.add("mission")
+                repaired.append("mission (missing waypoint/unit defaults)")
+            dictionary = values.setdefault(dict_entry, {})
+            if not isinstance(dictionary, dict):
+                dictionary = values[dict_entry] = {}
+            if _externalize_strings(mission, dictionary):
+                changed |= {"mission", dict_entry}
+                repaired.append("mission (inline texts moved to the dictionary)")
+        if isinstance(options, dict):
+            # DCS falls back to defaults for a missing difficulty block; pydcs needs it
+            defaults = dcs.mission.OptionsDifficulty().dict()
+            diff = options.get("difficulty") if isinstance(options.get("difficulty"), dict) else {}
+            if any(k not in diff for k in defaults):
+                options["difficulty"] = {**defaults, **diff}
+                changed.add("options")
+                repaired.append("options (difficulty defaults)")
+        if not changed:
+            return None, []
+        fixed = {e: lua.dumps(values[e], e.rsplit("/", 1)[-1], 1).encode("utf-8") for e in changed}
+        fd, tmp = tempfile.mkstemp(suffix=".miz")
+        os.close(fd)
+        with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED) as dst:
+            for item in z.infolist():
+                dst.writestr(item.filename, fixed.pop(item.filename, None) or z.read(item.filename))
+            for e, data in fixed.items():  # entries that did not exist (e.g. an empty dictionary)
+                dst.writestr(e, data)
+    return tmp, repaired
 
 
 def rewrite_miz_table(path: str, table: str, value: dict) -> None:

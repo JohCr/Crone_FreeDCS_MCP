@@ -8,9 +8,9 @@ from typing import Any
 
 import dcs
 
-from .. import paths
-from ..core import (SESSIONS, mcp, new_session, read_miz_tables, restore_missing, rewrite_miz_table, session,
-                    terrain_class, terrain_classes)
+from .. import mods, paths
+from ..core import (SESSIONS, mcp, new_session, normalized_copy, read_miz_tables, restore_missing, rewrite_miz_table,
+                    session, terrain_class, terrain_classes)
 from .read import summarize_mission
 
 # Areas pydcs models completely and that the user changes deliberately: don't "repair" them
@@ -57,14 +57,30 @@ def open_miz(path: str) -> dict[str, Any]:
     """
     p = _resolve_path(path, must_exist=True)
     original = read_miz_tables(p)
-    m = dcs.Mission()
-    status = m.load_file(p)
+    # Unit types pydcs does not know (mods without an export): minimal placeholders so nothing is lost.
+    placeholders = []
+    for tid, (cat, pylons) in mods.unknown_types_in_mission(original.get("mission") or {}).items():
+        mods.register_placeholder(cat, tid, pylons)
+        placeholders.append({"id": tid, "category": cat})
+    # Lua files pydcs' parser cannot read are re-serialized into a temp copy first.
+    tmp, repaired = normalized_copy(p)
+    try:
+        m = dcs.Mission()
+        status = m.load_file(tmp or p)
+        m.filename = p
+    finally:
+        if tmp and os.path.exists(tmp):
+            os.remove(tmp)
     mid = new_session(m, p, original=original)
-    return {
-        "mission_id": mid, "source_path": p,
-        "load_messages": [str(getattr(s, "message", s)) for s in status],
-        **summarize_mission(mid),
-    }
+    out = {"mission_id": mid, "source_path": p,
+           "load_messages": [str(getattr(s, "message", s)) for s in status]}
+    if placeholders:
+        out["placeholder_types"] = placeholders
+        out["placeholder_note"] = ("These unit types are unknown to pydcs (mods?). They are kept and saved, but "
+                                   "have no weapon/task data. install_mod_export imports the real definitions.")
+    if repaired:
+        out["repaired_lua_files"] = repaired
+    return {**out, **summarize_mission(mid)}
 
 
 @mcp.tool()

@@ -2,7 +2,9 @@
 
 A free MCP server for offline editing of DCS World missions (.miz). It is built with the MCP Python SDK (`MCPServer`), pydcs, lupa and numpy. It only uses public libraries plus data from your own DCS installation.
 
-**181 tools.** They cover all 171 tool names of the commercial dcs-mcp server, plus 10 of our own: `bearing_distance`, `build_terrain_export_miz`, `import_terrain_export`, `list_terrain_tiles`, `list_drawing_icons`, `list_task_types`, `list_trigger_vocabulary`, `list_triggers`, `list_weather_presets`, `register_mod_types`.
+**183 tools.** They cover all 171 tool names of the commercial dcs-mcp server, plus 12 of our own: `bearing_distance`, `build_terrain_export_miz`, `import_terrain_export`, `list_terrain_tiles`, `list_drawing_icons`, `list_task_types`, `list_trigger_vocabulary`, `list_triggers`, `list_weather_presets`, `register_mod_types`, `list_mod_types`, `mod_export_status`.
+
+Mod aircraft work too. A DCS hook exports their full definitions, and missions with unknown mod units still open and save without losing anything (section 4).
 
 ## 1. Layout
 
@@ -13,12 +15,14 @@ Crone_FreeDCS_MCP
 │  ├─ core.py        server object, session store, position/group helpers, reading/writing Lua tables
 │  ├─ paths.py       DCS installation (env DCS_INSTALL, stored path, registry/Steam, default folders), Saved Games
 │  ├─ ed_data.py     reads ED Lua files via lupa: templates.lua, beacons/radios per map, weather presets, default coalitions
+│  ├─ mods.py        mod export hook, registering mod types in pydcs, placeholders for unknown types
 │  └─ tools/         one module per area (see below)
 └─ tests/
    ├─ test_tools.py     164 steps across all areas, tools called directly
    ├─ smoke_client.py   starts the server over stdio (like Claude does) and runs a full workflow
    ├─ roundtrip.py      opens real missions, saves copies, checks for lost keys
-   └─ test_terrain.py   terrain tools against a synthetic export
+   ├─ test_terrain.py   terrain tools against a synthetic export
+   └─ test_mods.py      runs the mod hook in Lua against a simulated DCS database, registers and uses the types
 ```
 
 | Module | Tools (selection) |
@@ -37,7 +41,8 @@ Crone_FreeDCS_MCP
 | `warehouses` | airfield warehouses: properties, stock, suppliers |
 | `raw` | `get_raw_lua` / `set_raw_lua`, the escape hatch for everything else |
 | `terrain` | elevation, water, profile, line of sight, viewshed, land/road/clear-spot search, export pipeline |
-| `install` | installation report, setting the path, mod export hook, authoring guide, diagnostic mission |
+| `install` | installation report, setting the path, authoring guide, diagnostic mission |
+| `mods` | `install_mod_export`, `mod_export_status`, `register_mod_types`, `list_mod_types`, `remove_mod_export` |
 | `report` | `validate`, `mission_report` |
 
 ### Preservation layer
@@ -48,6 +53,14 @@ pydcs does not model everything a .miz contains. That is why `open_miz` keeps th
 - Unchanged trigger rules get lost fields such as `start_delay` back. Rules you changed stay as they are.
 - Zip entries pydcs does not write (kneeboards, scripts, pictures) are carried over.
 - It saves atomically through a temporary file.
+
+`open_miz` also accepts missions that were not saved by the Mission Editor, such as generated or hand-written files. In a temporary copy it repairs what pydcs cannot read but DCS accepts:
+
+- Lua formatting pydcs' parser does not understand, for example `{ airports = {} }`. These files are re-read with real Lua.
+- Missing defaults the ME always writes, such as `formation_template` on waypoints or the difficulty block in the options.
+- Briefing and message texts written inline instead of as dictionary keys.
+
+The result lists every repair under `repaired_lua_files`.
 
 ## 2. Setup and tests
 
@@ -68,6 +81,9 @@ uv run python tests\roundtrip.py "C:\path\to\some mission.miz"
 ```powershell
 uv run python tests\test_terrain.py
 ```
+```powershell
+uv run python tests\test_mods.py
+```
 
 Run these from the project folder. Test output goes to `tests\out\`, which git ignores.
 
@@ -78,6 +94,7 @@ Last results:
 - `test_tools`: 164/164.
 - `smoke_client`: ok.
 - `test_terrain`: 12/12.
+- `test_mods`: 21/21.
 - `roundtrip`: 0 lost keys across 4 real missions.
 - Cross-check: the commercial dcs-mcp validates the test mission as `ok`.
 
@@ -112,9 +129,32 @@ Without an export, the terrain tools can only roughly tell land from water (`glo
 
 `check_los` and `viewshed` use bare terrain and earth curvature (4/3 radius). They do not account for buildings or trees, which is why `scenery_obstruction` reports "not available".
 
-## 4. Mod aircraft
+## 4. Mod aircraft and other unknown unit types
 
-`install_mod_export` creates the hook `Saved Games\DCS\Scripts\Hooks\dcs-mcp-local-mod-export.lua`. On the next DCS start it writes the mod list and mod types to `Saved Games\DCS\dcs-mcp-local\mod-export.json` and then deletes itself. `register_mod_types` then registers them as placeable types, though without pylon and radio data. `remove_mod_export` removes the hook. The hook has not been tested in DCS yet.
+pydcs only knows the unit types it ships with. Mods, and DCS units newer than the pydcs release, are unknown to it. This server handles them in two ways.
+
+**With the export hook (full support):**
+
+1. Run `install_mod_export`. It writes `Saved Games\DCS\Scripts\Hooks\dcs-mcp-local-mod-export.lua`.
+2. Start DCS once until the main menu. On every start the hook writes all unit types pydcs does not know to `Saved Games\DCS\dcs-mcp-local\mod-export.json`, including:
+   - pylons with their launchers and weapon names,
+   - tasks and default task,
+   - radio presets, countermeasures and aircraft properties.
+
+   The hook only reads the unit database and never changes anything. With `install_mod_export(one_time=True)` it deletes itself after the first successful run.
+3. Run `register_mod_types`, or restart the server, which registers an existing export automatically.
+
+After that, mod aircraft behave like stock ones:
+
+- They can be placed with every flight builder and given tasks.
+- Weapons can be set per pylon.
+- Loadouts come from the mod's own `UnitPayloads` folder (`list_role_loadouts`, `apply_loadout_from_library`).
+
+`mod_export_status` shows whether the hook ran, when the export was made and whether mods were added or removed since. `list_mod_types` lists the registered types. `remove_mod_export` removes the hook again.
+
+**Without the export (missions still open):** when `open_miz` finds unit types pydcs does not know, it registers minimal placeholder types for them and lists them under `placeholder_types`. Those units, payloads included, are kept and saved unchanged. They just have no weapon or task data for editing.
+
+Verified in DCS: on the first start the hook exported 12 unknown types, which all registered without errors. These were the F-15EX V3 mod variants (15 pylons, all tasks, mod weapons such as AMBER and AIM-260A, the mod's own loadouts) and 8 Chinese Asset Pack units that are newer than pydcs. If the hook fails, the error is in `Saved Games\DCS\dcs-mcp-local\mod-export-status.json`.
 
 ## 5. Known limitations
 

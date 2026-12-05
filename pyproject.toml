@@ -1,6 +1,6 @@
 [project]
 name = "dcs-mcp-local"
-version = "0.1.0"
+version = "0.3.0"
 description = "Standalone MCP server for offline editing of DCS World .miz missions (pydcs + MCPServer)"
 requires-python = ">=3.13"
 dependencies = [
