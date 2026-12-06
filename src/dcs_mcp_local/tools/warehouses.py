@@ -196,6 +196,13 @@ def _collect_mission_wstypes(m) -> tuple[dict[str, dict[str, dict[int, int]]], d
             norm = _norm_wstype(arr)
             if norm:
                 ac_ws[cat].setdefault(tid, norm)
+    for wk, arr in (exp.get("weapons") or {}).items():
+        norm = _norm_wstype(arr)
+        if norm:
+            wp_ws.setdefault(wk, norm)
+            dot = _wstype_dotted(norm)
+            if dot:
+                wp_ws.setdefault(dot, norm)
     return ac_ws, wp_ws
 
 
@@ -304,7 +311,8 @@ def set_warehouse_inventory(mission_id: str, name: str, aircraft: dict[str, Any]
             amt = int(val)
             ews = None
         parsed_dot = _parse_dotted_wstype(key)
-        target_dot = key.strip() if parsed_dot else None
+        resolved_ws = ews or parsed_dot or wp_pool.get(key)
+        target_dot = _wstype_dotted(resolved_ws) if resolved_ws else None
         matched_entry = None
         matched_idx = None
         items = ws_tbl.items() if isinstance(ws_tbl, dict) else enumerate(ws_tbl)
@@ -321,7 +329,7 @@ def set_warehouse_inventory(mission_id: str, name: str, aircraft: dict[str, Any]
             if matched_idx is not None:
                 named_wp_entries.add(matched_idx)
             continue
-        ws_val = ews or parsed_dot or wp_pool.get(key)
+        ws_val = resolved_ws
         if ws_val is None:
             rejected.append(key)
             continue

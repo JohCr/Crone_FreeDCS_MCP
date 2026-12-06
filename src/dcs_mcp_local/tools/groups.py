@@ -392,6 +392,11 @@ def add_unit_to_group(mission_id: str, group_name: str, unit_type_id: str | None
     last = g.units[-1]
     tid = unit_type_id or last.type
     ut = unit_type(cat, tid)
+    if cat in ("plane", "helicopter") and ut.id != last.type:
+        raise ValueError(
+            f"Cannot mix aircraft types in flight '{g.name}' (has '{last.type}', got '{ut.id}'). "
+            f"DCS only allows mixed unit types in vehicle and ship groups."
+        )
     if unit_name and count > 1:
         raise ValueError("unit_name can only be used with count=1.")
     if parking_ids is not None:
@@ -446,6 +451,16 @@ def add_unit_to_group(mission_id: str, group_name: str, unit_type_id: str | None
         planned_positions.append(pos)
 
     sk_override = skill(skill_level) if skill_level else None
+    warnings: list[str] = []
+    if cat in ("plane", "helicopter"):
+        eff_skill = sk_override if sk_override is not None else (
+            dunit.Skill.Client if last.skill == dunit.Skill.Player else last.skill
+        )
+        if eff_skill in (dunit.Skill.Client, dunit.Skill.Player) and not getattr(ut, "flyable", False):
+            warnings.append(
+                f"'{ut.id}' is not marked flyable in pydcs; setting skill to {eff_skill.value} "
+                f"may not be selectable in DCS."
+            )
     payload_plan = None
     if payload is not None:
         if cat not in ("plane", "helicopter"):
@@ -471,7 +486,11 @@ def add_unit_to_group(mission_id: str, group_name: str, unit_type_id: str | None
 
         if sk_override is not None:
             if cat in ("plane", "helicopter") and sk_override in (dunit.Skill.Client, dunit.Skill.Player):
-                u.set_client() if sk_override == dunit.Skill.Client else u.set_player()
+                if getattr(ut, "flyable", False):
+                    u.set_client() if sk_override == dunit.Skill.Client else u.set_player()
+                else:
+                    u.skill = sk_override
+                    u.set_radio_preset()
             else:
                 u.skill = sk_override
         else:
@@ -522,7 +541,10 @@ def add_unit_to_group(mission_id: str, group_name: str, unit_type_id: str | None
 
     if callsign is not None and cat in ("plane", "helicopter"):
         set_group_callsign(mission_id, str(g.name), callsign)
-    return _info(m, g)
+    res = _info(m, g)
+    if warnings:
+        res["warnings"] = warnings
+    return res
 
 
 def _shift_group(m, g, dx: float, dy: float) -> None:
@@ -1174,28 +1196,97 @@ def set_transportable(mission_id: str, group_name: str, transportable: bool = Tr
 
 
 @mcp.tool()
-def list_templates(contains: str | None = None) -> list[dict[str, Any]]:
-    """Mission Editor group templates (SAM batteries, AAA, radar sites ...) from your installation."""
+def list_templates(contains: str | None = None, kind: str | None = None,
+                   country: str | None = None) -> list[dict[str, Any]]:
+    """Mission Editor group templates (SAM batteries, armor, ships ...) from your installation and Saved Games."""
     out = []
-    for name, t in sorted(ed_data.me_templates().items()):
+    for name, t in sorted(ed_data.me_templates_detailed().items()):
         if contains and contains.lower() not in name.lower():
             continue
+        if kind and str(t.get("type") or "").lower() != kind.lower():
+            continue
+        ctry_name = ed_data.template_country(t)
+        if country and (not ctry_name or ctry_name.lower() != country.lower()):
+            continue
         units = t.get("units") or []
-        out.append({"name": name, "type": t.get("type"), "units": len(units),
-                    "unit_types": sorted({u.get("name") for u in units})})
+        out.append({
+            "name": name,
+            "type": t.get("type"),
+            "source": t.get("_source", "shipped"),
+            "country": ctry_name,
+            "placeable": t.get("type") in ("vehicle", "ship"),
+            "units": len(units),
+            "unit_types": sorted({u.get("name") for u in units}),
+        })
     return out
 
 
 @mcp.tool()
-def add_template_group(mission_id: str, template_name: str, country_name: str, position: dict,
-                       heading_deg: float = 0, group_name: str | None = None,
-                       skill_level: str | None = None) -> dict[str, Any]:
-    """Place a group from a Mission Editor template (list_templates), rotated by heading_deg."""
-    from .sites import place_template
-    m = touch(mission_id)
-    g = place_template(m, template_name, country(m, country_name), to_point(m, position), heading_deg,
-                       group_name or template_name, skill(skill_level) if skill_level else None)
-    return _info(m, g)
+def add_template_group(mission_id: str, template_name: str, country_name: str | None = None,
+                       position: dict | None = None, heading_deg: float = 0,
+                       group_name: str | None = None, skill_level: str | None = None,
+                       terrain_check: bool = True, slope_threshold_deg: float = 10.0,
+                       clear_trees: bool | None = None) -> dict[str, Any]:
+    """Place a vehicle or ship group from a Mission Editor template (list_templates), rotated by heading_deg.
+
+    If country_name is omitted, uses the template's own country. terrain_check refuses land placements on water
+    or slopes steeper than slope_threshold_deg, and ship templates on dry land. clear_trees defaults to on for
+    vehicle templates containing AD/radar units (refuses clear_trees=False there) and off otherwise.
+    """
+    from .sites import clear_trees_at, place_template
+    if position is None:
+        raise ValueError("position is required.")
+    m = mission(mission_id)
+    templates = ed_data.me_templates_detailed()
+    key = next((k for k in templates if k.lower() == template_name.lower()), None)
+    if key is None:
+        hits = [k for k in templates if template_name.lower() in k.lower()]
+        raise ValueError(f"Template '{template_name}' not found. Similar: {hits or list(templates)[:20]}")
+    tmpl = templates[key]
+    kind = tmpl.get("type")
+    if kind == "ship" and clear_trees is True:
+        raise ValueError("clear_trees only applies to vehicle templates.")
+
+    if country_name is not None:
+        ctry = country(m, country_name)
+    else:
+        default_c = ed_data.template_country(tmpl)
+        if not default_c:
+            raise ValueError(f"Template '{key}' has no default country; specify country_name.")
+        ctry = country(m, default_c)
+
+    has_ad = False
+    if kind == "vehicle":
+        for u in tmpl.get("units") or []:
+            try:
+                vt = unit_type("vehicle", u.get("name", ""))
+                if _is_ad_or_radar(vt):
+                    has_ad = True
+                    break
+            except ValueError:
+                pass
+    if has_ad and clear_trees is False:
+        raise ValueError(
+            f"Template '{key}' contains air-defense/radar units; clear_trees=False is refused "
+            f"(trees blind radar and missiles)."
+        )
+
+    origin = to_point(m, position)
+    sk = skill(skill_level) if skill_level else None
+    g = place_template(m, key, ctry, origin, heading_deg, group_name or key, sk,
+                       check=(slope_threshold_deg if terrain_check else None))
+    touch(mission_id)
+    res = _info(m, g)
+    res["template"] = key
+    if getattr(g, "_terrain", None) is not None:
+        res["terrain"] = g._terrain
+    if getattr(g, "_missing_types", None):
+        res["skipped_unknown_types"] = g._missing_types
+    if kind == "vehicle" and (clear_trees is True or (clear_trees is None and has_ad)):
+        fp = max((origin.distance_to_point(u.position) for u in g.units), default=0)
+        res["tree_clear"] = clear_trees_at(m, origin, max(fp * 0.75, 100), str(g.name),
+                                           session_obj=session(mission_id), group_id=g.id)
+    return res
 
 
 @mcp.tool()

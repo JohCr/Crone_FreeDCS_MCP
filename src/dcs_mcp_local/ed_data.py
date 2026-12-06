@@ -64,19 +64,60 @@ def install_file(*rel: str) -> Path | None:
 
 # --------------------------------------------------------------------------- #
 @functools.lru_cache(maxsize=None)
-def me_templates() -> dict[str, Any]:
-    """MissionEditor/data/scripts/templates.lua plus user-saved templates."""
+def me_templates_detailed() -> dict[str, Any]:
+    """MissionEditor/data/scripts/templates.lua plus user-saved templates with _source ('shipped'|'yours')."""
     out: dict[str, Any] = {}
     f = install_file("MissionEditor", "data", "scripts", "templates.lua")
     if f:
-        out.update(run_lua_file(f, "templates")["templates"] or {})
+        for name, tmpl in (run_lua_file(f, "templates")["templates"] or {}).items():
+            if isinstance(tmpl, dict):
+                out[str(name)] = {**tmpl, "_source": "shipped"}
     user = paths.saved_games_dir() / "MissionEditor" / "templates.lua"
     if user.exists():
         try:
-            out.update(run_lua_file(user, "templates")["templates"] or {})
+            for name, tmpl in (run_lua_file(user, "templates")["templates"] or {}).items():
+                if not isinstance(tmpl, dict):
+                    continue
+                key = str(name)
+                if key in out:
+                    shipped_raw = {k: v for k, v in out[key].items() if k != "_source"}
+                    if shipped_raw == tmpl:
+                        continue
+                    cand = f"{key}-copy"
+                    n = 2
+                    while cand in out:
+                        cand = f"{key}-copy-{n}"
+                        n += 1
+                    key = cand
+                out[key] = {**tmpl, "_source": "yours"}
         except Exception:
             pass
     return out
+
+
+def me_templates() -> dict[str, Any]:
+    """MissionEditor/data/scripts/templates.lua plus user-saved templates."""
+    return {k: {kk: vv for kk, vv in v.items() if kk != "_source"}
+            for k, v in me_templates_detailed().items()}
+
+
+me_templates.cache_clear = me_templates_detailed.cache_clear  # type: ignore[attr-defined]
+
+
+def template_country(tmpl: dict[str, Any]) -> str | None:
+    """Resolve country name from a Mission Editor template dict."""
+    if isinstance(tmpl.get("country"), str) and tmpl["country"]:
+        return tmpl["country"]
+    cid = tmpl.get("countryId")
+    if cid is not None:
+        try:
+            from dcs import countries
+            cls = countries.country_dict.get(int(cid))
+            if cls is not None:
+                return str(cls.name)
+        except (TypeError, ValueError):
+            pass
+    return None
 
 
 def _terrain_folder(theater: str) -> Path | None:

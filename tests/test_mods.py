@@ -27,8 +27,9 @@ mods.local_mod_folders = lambda: ["aircraft/Test Jet"]  # type: ignore[assignmen
 FAKE_DB = r"""
 db = {Units = {
   Planes = {Plane = {
-    {type = "F-16C_50", DisplayName = "F-16C (known to pydcs, must be skipped)"},
+    {type = "F-16C_50", DisplayName = "F-16C (known to pydcs, must be skipped)", wsType = {1, 1, 1, 55}},
     {type = "TEST_MOD_JET", DisplayName = "Test Mod Jet", _origin = "Test Jet by Somebody",
+     wsType = {1, 1, 1, 901},
      Countries = {"USA", "Germany"}, HumanCockpit = true,
      M_fuel_max = 5000, V_max_h = 600, height = 5.1, length = 17.2, wing_span = 11.0,
      TACAN = true, EPLRS = true,
@@ -54,7 +55,10 @@ db = {Units = {
   Cars = {Car = {{type = "TEST_MOD_TRUCK", DisplayName = "Test Mod Truck"}}},
   Ships = {Ship = {{type = "TEST_MOD_BOAT", DisplayName = "Test Mod Boat"}}},
 },
-Weapons = {ByCLSID = {["{MOD-AAM-1}"] = {displayName = "MOD-AAM \"Stinger\"\nMk1", Weight = 123.5}}}}
+Weapons = {ByCLSID = {
+  ["{MOD-AAM-1}"] = {displayName = "MOD-AAM \"Stinger\"\nMk1", Weight = 123.5, attribute = {4, 4, 7, 199}},
+  ["{6CEB49FC-DED8-4DED-B053-E1F033FF72D3}"] = {displayName = "AIM-9M", wsTypeOfWeapon = {4, 4, 7, 136}},
+}}}
 """
 
 RESULTS: list[tuple[str, bool, str]] = []
@@ -105,6 +109,14 @@ ok("export: only unknown types", ids == {"TEST_MOD_JET", "TEST_MOD_HELO", "TEST_
 ok("export: mod folders", data["mods"] == ["aircraft/Test Jet"], data["mods"])
 ok("export: weapon name with quotes/newline survives JSON", data["weapons"]["{MOD-AAM-1}"]["name"]
    == 'MOD-AAM "Stinger"\nMk1', data["weapons"])
+ws_out = mods.exported_wstypes()
+ok("export: warehouse_wstypes includes aircraft + weapons",
+   data["warehouse_wstypes"]["planes"].get("F-16C_50") == [1, 1, 1, 55]
+   and data["warehouse_wstypes"]["weapons"].get("{MOD-AAM-1}") == [4, 4, 7, 199]
+   and ws_out["planes"].get("TEST_MOD_JET") == [1, 1, 1, 901]
+   and ws_out["weapons"].get("{MOD-AAM-1}") == [4, 4, 7, 199]
+   and ws_out["weapons"].get("AIM-9M") == [4, 4, 7, 136],
+   ws_out)
 
 # 3) One-time hook removes itself after a successful run
 hp = mods.hook_path()

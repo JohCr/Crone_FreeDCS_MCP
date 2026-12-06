@@ -110,10 +110,10 @@ Last results:
 - `test_tools`: 164/164.
 - `smoke_client`: ok.
 - `test_terrain`: 15/15.
-- `test_mods`: 21/21.
+- `test_mods`: 22/22.
 - `test_features`: 42/42.
 - `test_compat`: 26/26.
-- `test_parity`: 62/62.
+- `test_parity`: 69/69.
 - `roundtrip`: 0 lost keys across 4 real missions.
 - Cross-check: the commercial dcs-mcp validates the test mission as `ok`.
 
@@ -163,7 +163,7 @@ pydcs only knows the unit types it ships with. Mods, and DCS units newer than th
    - pylons with their launchers and weapon names,
    - tasks and default task,
    - radio presets, countermeasures and aircraft properties,
-   - warehouse wsTypes for aircraft (`warehouse_wstypes`, used by `set_warehouse_inventory`).
+   - warehouse wsTypes for aircraft and weapons (`warehouse_wstypes`: `planes`, `helicopters`, `weapons`; used by `set_warehouse_inventory`).
 
    The hook only reads the unit database and never changes anything. With `install_mod_export(one_time=True)` it deletes itself after the first successful run.
 3. Run `register_mod_types`, or restart the server, which registers an existing export automatically.
@@ -217,8 +217,9 @@ The helicopter lands `landing_offset_m` from the troops, inside their `pickup_ra
 - `get_mission_options` / `set_mission_options`: supports Extended F10 View (`f10_view="Extended"` + per-role `f10_view_roles`), DCS 2.9 forced options (`spotting_dots`, `g_warm_up_in_the_air`, `supercarrier_deck_crew`, `supercarrier_1mc`), all option aliases and transactional validation.
 - `set_payload` / `replace_payload`: transactional per-pylon weapon settings (`laser_code`, fuzes), player rearm `restricted` lists and `force=True` warnings.
 - `set_intra_flight_frequency` / `set_radio_presets` / `modify_group`: airframe radio-band validation, automatic Client channel sync (including `SetFrequency` waypoint tasks) and transactional preset rollback.
-- `set_warehouse_inventory`: flat and nested (`planes`/`helicopters`) aircraft stock, `others_amount`, and automatic `wsType` lookup across mission warehouses and `mod-export.json`.
-- `add_unit_to_group`, `move_group`, `clone_group`, `delete_group`: ME-faithful multi-unit/parking placement, `Player`->`Client` handling, tail/callsign/task ID remapping, FARP 150 m support-unit co-movement and full cascading deletion cleanup.
+- `set_warehouse_inventory`: flat and nested (`planes`/`helicopters`) aircraft stock, `others_amount`, and automatic `wsType` lookup across mission warehouses and `mod-export.json` (both aircraft and weapons).
+- `add_unit_to_group`, `move_group`, `clone_group`, `delete_group`: ME-faithful multi-unit/parking placement, mixed-aircraft flight refusal, `Player`->`Client` & non-flyable warning handling, tail/callsign/task ID remapping, FARP 150 m support-unit co-movement and full cascading deletion cleanup.
+- `list_templates`, `add_template_group`: shipped + user (`source`, `<name>-copy` disambiguation) filters (`kind`, `country`, `contains`), both vehicle and ship templates (`placeable`), default template country fallback, `terrain_check` and automatic AD `clear_trees`.
 - `add_polygon_zone`, `modify_zone`, `delete_zone`, `add_coalition_attrition_goal`: self-intersection/shape checks, orphan-reference guard, and percentage attrition counters (`percent`, `target_coalition`, `categories`, `count_by="unit"|"group"`).
 - `save_miz(repair_dangling=True)`: automatically cleans up dangling integer unit/group/zone references in triggers and goals before writing (without touching compat pass-through predicates).
 - `drawing`: named colors (`color_name`/`fill_name`), dict RGBA, font validation, oblong `resolution`, and 0-based `index` listing/removal (`renumbered`).
@@ -237,12 +238,14 @@ The helicopter lands `landing_offset_m` from the troops, inside their `pickup_ra
 | Locked or ETA-derived waypoint speed above airframe `max_speed` (`waypoint_speed_above_max`) | warning |
 | Missing `airdrome_id` / `helipad_id` on takeoff or landing waypoint (`missing_airdrome_id`) | error |
 | AI ground-start flight with no landing waypoint (`no_landing_waypoint`) | warning |
-| Human waypoint < 50 m AGL on exported terrain tile (`human_waypoint_above_terrain`) | error |
+| Human flight waypoint > 50 m AGL on exported terrain tile (`human_waypoint_above_terrain`) | warning |
 | Non-amphibious vehicle route crossing water (`ground_route_water`) / steep slope (`vehicle_steep_slope`) | warning |
 | Client flight frequency outside airframe radio bands (`invalid_frequency`) | error |
 | FARP service provider > 150 m and <= 500 m (`farp_service_out_of_range` + `farp_services` audit) | warning |
 | Broken weapon/aircraft `wsType` in limited or unit warehouse (`warehouse_broken_wstype`) | error |
 | Non-start trigger with no conditions (`trigger_no_conditions`) | warning |
+| Trigger or init-script file action referencing a missing `mapResource` key (`trigger_missing_resource`) | warning |
+| Trigger `AITaskPush` / `AITaskSet` referencing an out-of-range triggered action index (`trigger_missing_triggered_action`) | warning |
 
 `mission_report(detail="full")` also returns all decoded triggers and goals, and `build_diagnostic_miz(overlay=True)` draws groups, routes, zones, triggers and spatial errors/warnings onto the F10 `Author` layer (`_diag.miz`).
 

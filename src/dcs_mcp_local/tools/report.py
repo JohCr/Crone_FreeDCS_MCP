@@ -20,6 +20,12 @@ _PROBE = {"FA-18C_hornet", "F-14A-135-GR", "F-14B", "AV8BNA", "Su-33", "M-2000C"
           "F-35B", "F-35C", "C-101CC", "E-2C"}
 _RECEPTACLE = {"F-16C_50", "F-16A", "F-16C bl.52d", "F-15C", "F-15E", "F-15ESE", "A-10A", "A-10C", "A-10C_2",
                "B-1B", "B-52H", "F-117A", "E-3A", "KC-135", "C-17A", "F-4E-45MC", "F-22A"}
+_RESOURCE_FILE_PREDICATES = {
+    "a_do_script_file",
+    "a_out_sound", "a_out_sound_s", "a_out_sound_c", "a_out_sound_g", "a_out_sound_u",
+    "a_out_picture", "a_out_picture_s", "a_out_picture_c", "a_out_picture_g", "a_out_picture_u",
+    "a_radio_transmission",
+}
 
 
 def _refs(obj) -> list[tuple[str, Any]]:
@@ -244,8 +250,13 @@ def _checks(m, slope_threshold_deg: float = 10.0) -> tuple[list[dict], list[dict
             warn("duplicate_zone_name", f"Zone '{n}' occurs {c}x; the editor renames the others.")
 
     group_ids = {g.id for *_r, g in groups}
+    group_by_id = {g.id: g for *_r, g in groups}
     unit_ids = {u.id for *_r, g in groups for u in g.units}
     zone_ids = {z.id for z in m.triggers.zones()}
+    res_keys: set[str] = set()
+    for lang_files in (getattr(m.map_resource, "files", None) or {}).values():
+        if isinstance(lang_files, dict):
+            res_keys.update(str(k) for k in lang_files.keys())
 
     # Placement: ground units/statics not in water, ships not on land, vehicle slopes, ground route water
     for side, c, cat, g in groups:
@@ -380,10 +391,11 @@ def _checks(m, slope_threshold_deg: float = 10.0) -> tuple[list[dict], list[dict
                 if s.get("available"):
                     at_str = str(getattr(p, "alt_type", "BARO")).upper()
                     clearance = float(p.alt) if at_str == "RADIO" else float(p.alt) - s["elevation_m"]
-                    if clearance < 50.0:
-                        err("human_waypoint_above_terrain",
-                            f"{g.name} WP{wi} is {clearance:.0f} m above terrain ({s['elevation_m']:.0f} m).",
-                            group=str(g.name), waypoint=wi, **point_out(p.position))
+                    if clearance > 50.0:
+                        warn("human_waypoint_above_terrain",
+                             f"{g.name} WP{wi} is {clearance:.0f} m above terrain ({s['elevation_m']:.0f} m); "
+                             f"human steerpoints/target points sit on the ground unless an airborne reference is intended.",
+                             group=str(g.name), waypoint=wi, **point_out(p.position))
             for t in p.tasks:
                 td = t.dict()
                 prm = td.get("params", {})
@@ -596,6 +608,12 @@ def _checks(m, slope_threshold_deg: float = 10.0) -> tuple[list[dict], list[dict
         _check_wh(f"unit {uid}", wh)
 
     # Triggers and goals: references
+    init_sf = getattr(m, "init_script_file", None)
+    if init_sf:
+        fk = getattr(init_sf, "key", init_sf)
+        if fk and str(fk) not in res_keys:
+            warn("trigger_missing_resource", f"Init script file references missing resource '{fk}'.")
+
     def check_refs(where, items):
         for it in items:
             for k, v in _refs(it):
@@ -605,6 +623,37 @@ def _checks(m, slope_threshold_deg: float = 10.0) -> tuple[list[dict], list[dict
                     warn("trigger_missing_group", f"{where}: {it.dict().get('predicate')} -> group {v} missing.")
                 if k in ("zone", "zone_id") and isinstance(v, int) and not isinstance(v, bool) and v not in zone_ids:
                     warn("trigger_missing_zone", f"{where}: {it.dict().get('predicate')} -> zone {v} missing.")
+            d = it.dict() if hasattr(it, "dict") else {}
+            pred = d.get("predicate")
+            if pred in _RESOURCE_FILE_PREDICATES:
+                fval = d.get("file")
+                if pred == "a_do_script_file" and not fval:
+                    warn("trigger_missing_resource", f"{where}: {pred} has no script file resource.")
+                elif fval and str(fval) not in res_keys:
+                    warn("trigger_missing_resource",
+                         f"{where}: {pred} -> resource '{fval}' missing from mapResource.")
+            elif isinstance(d.get("file"), str) and d["file"].startswith("ResKey_") and d["file"] not in res_keys:
+                warn("trigger_missing_resource",
+                     f"{where}: {pred} -> resource '{d['file']}' missing from mapResource.")
+            for ai_key in ("ai_task", "set_ai_task"):
+                pair = d.get(ai_key)
+                if isinstance(pair, (list, tuple)) and len(pair) >= 2:
+                    gid, tidx = pair[0], pair[1]
+                elif isinstance(pair, dict) and 1 in pair and 2 in pair:
+                    gid, tidx = pair[1], pair[2]
+                else:
+                    continue
+                if isinstance(gid, int) and not isinstance(gid, bool):
+                    if gid not in group_by_id:
+                        warn("trigger_missing_group", f"{where}: {pred} -> group {gid} missing.")
+                    elif isinstance(tidx, int) and not isinstance(tidx, bool):
+                        tasks_list = getattr(group_by_id[gid], "tasks", None) or []
+                        if tidx < 1 or tidx > len(tasks_list):
+                            warn("trigger_missing_triggered_action",
+                                 f"{where}: {pred} -> group '{group_by_id[gid].name}' (id {gid}) "
+                                 f"has no triggered action #{tidx} (has {len(tasks_list)}).",
+                                 group=str(group_by_id[gid].name))
+
     for i, t in enumerate(m.triggerrules.triggers):
         check_refs(f"Trigger {i} '{t.comment}'", list(t.rules) + list(t.actions))
         if t.predicate != "triggerStart" and len(t.rules) == 0:
@@ -624,7 +673,7 @@ def validate(mission_id: str, slope_threshold_deg: float = 10.0) -> dict[str, An
     """Quick check: duplicate names, ships on land, units in water, vehicle slopes, ground routes over water,
     air starts and human waypoints vs terrain, groups outside map, liveries, fuel, weapon settings,
     Lua syntax (Lua 5.1), ED waypoint ETA/speed locks, parking clashes, FARP capacity & 150 m service audit,
-    per-aircraft radio bands, warehouse wsTypes, references in tasks/triggers/goals."""
+    per-aircraft radio bands, warehouse wsTypes, trigger resources/triggered actions, references in tasks/triggers/goals."""
     m = mission(mission_id)
     errors, warnings, extras = _checks(m, slope_threshold_deg=slope_threshold_deg)
     groups = list(iter_groups(m))

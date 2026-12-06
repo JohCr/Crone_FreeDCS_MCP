@@ -118,14 +118,15 @@ def _layout(t: dict, spacing_factor: float, launcher_count: int | None) -> list[
 def place_template(m, template_name: str, ctry, origin, heading_deg: float, group_name: str, sk=None,
                    spacing_factor: float = 1.0, launcher_count: int | None = None, extra_units=None,
                    check: float | None = None):
-    templates = ed_data.me_templates()
+    templates = ed_data.me_templates_detailed()
     key = next((k for k in templates if k.lower() == template_name.lower()), None)
     if key is None:
         hits = [k for k in templates if template_name.lower() in k.lower()]
         raise ValueError(f"Template '{template_name}' not found. Similar: {hits or list(templates)[:20]}")
     t = templates[key]
-    if t.get("type") != "vehicle":
-        raise ValueError(f"Template '{key}' is of type {t.get('type')}, only vehicle is supported.")
+    kind = t.get("type")
+    if kind not in ("vehicle", "ship"):
+        raise ValueError(f"Template '{key}' is of type {kind!r}; only 'vehicle' and 'ship' templates are supported.")
     if spacing_factor <= 0:
         raise ValueError("spacing_factor must be > 0.")
     layout = _layout(t, spacing_factor, launcher_count) + list(extra_units or [])
@@ -134,7 +135,7 @@ def place_template(m, template_name: str, ctry, origin, heading_deg: float, grou
     missing, placed = [], []
     for i, u in enumerate(layout, 1):
         try:
-            vt = unit_type("vehicle", u["type"])
+            vt = unit_type(kind, u["type"])
         except ValueError:
             missing.append(u["type"])
             continue
@@ -145,8 +146,41 @@ def place_template(m, template_name: str, ctry, origin, heading_deg: float, grou
         raise ValueError(f"None of the template's types is known to pydcs: {missing}")
     terrain = None
     if check is not None:
-        terrain = check_terrain(m, [(n, pos) for n, _vt, pos, _u in placed], check)
-        _raise_terrain(terrain, f"Site '{name}'")
+        if kind == "vehicle":
+            terrain = check_terrain(m, [(n, pos) for n, _vt, pos, _u in placed], check)
+            _raise_terrain(terrain, f"Site '{name}'")
+        else:
+            from .terrain import sample
+            th = m.terrain.__class__.__name__
+            on_land: list[str] = []
+            sources: set[str] = set()
+            for uname, _st, pos, _u in placed:
+                s = sample(th, pos)
+                if s.get("source"):
+                    sources.add(str(s["source"]))
+                if not s["is_water"]:
+                    on_land.append(uname)
+            terrain = {"water_check": True, "on_land": on_land,
+                       "source": ", ".join(sorted(sources)) or "unknown"}
+            if on_land:
+                raise ValueError(
+                    f"Ship template '{name}': hulls on dry land: {on_land[:8]}. "
+                    f"Move it over water or pass terrain_check=False."
+                )
+    if kind == "ship":
+        sg = unitgroup.ShipGroup(m.next_group_id(), name)
+        for uname, st, pos, u in placed:
+            sh = m.ship(uname, st)
+            sh.position = pos
+            sh.heading = (math.degrees(u["heading"]) + heading_deg) % 360
+            sh.skill = sk or (dcs.unit.Skill(u["skill"]) if u.get("skill") else dcs.unit.Skill.Average)
+            sg.add_unit(sh)
+        wp0 = sg.add_waypoint(sg.units[0].position, speed=0)
+        wp0.ETA_locked = True
+        ctry.add_ship_group(sg)
+        sg._missing_types = missing  # type: ignore[attr-defined]
+        sg._terrain = terrain  # type: ignore[attr-defined]
+        return sg
     vg = unitgroup.VehicleGroup(m.next_group_id(), name)
     for uname, vt, pos, u in placed:
         v = m.vehicle(uname, vt)

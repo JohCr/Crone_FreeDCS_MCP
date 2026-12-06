@@ -9,9 +9,10 @@ import tempfile
 from pathlib import Path
 
 from dcs import action, condition, unit as dunit
+from dcs.action import AITaskPush, AITaskSet, DoScriptFile, ResourceKey
 from dcs.triggers import TriggerOnce
 
-from dcs_mcp_local import compat, mods, paths, tools  # noqa: F401
+from dcs_mcp_local import compat, ed_data, mods, paths, tools  # noqa: F401
 from dcs_mcp_local.core import mission, read_miz_tables
 from dcs_mcp_local.tools import (drawing, flights, groups, install, loadouts, mission as mtools,
                                  read, report, route, session, sites, terrain, triggers, warehouses)
@@ -37,6 +38,8 @@ def main() -> int:
     orig_data_dir = paths.DATA_DIR
     orig_export_dir = terrain._export_dir
     orig_mod_ws = mods.exported_wstypes
+    orig_install_dir = paths.install_dir
+    orig_sg_dir = paths.saved_games_dir
     try:
         paths.DATA_DIR = tmp / "data"
         terrain._export_dir = lambda: tmp / "export"  # type: ignore[assignment]
@@ -267,10 +270,28 @@ def main() -> int:
         # Flat aircraft dict resolving A-10C_2 from Kutaisi
         wh2 = warehouses.set_warehouse_inventory(mid, "Batumi", aircraft={"A-10C_2": 10})
         ok("warehouses: flat aircraft format accepted", wh2["aircraft"]["planes"].get("A-10C_2") == 10, wh2)
-        # Mod exported wsTypes fallback
-        mods.exported_wstypes = lambda: {"planes": {"ModJet_Test": [1, 1, 1, 999]}, "helicopters": {}}
-        wh3 = warehouses.set_warehouse_inventory(mid, "Batumi", aircraft={"ModJet_Test": 2})
-        ok("warehouses: mods.exported_wstypes fallback resolved", wh3["aircraft"]["planes"].get("ModJet_Test") == 2, wh3)
+        # Mod exported wsTypes fallback (aircraft + weapons + in-place dedup)
+        mods.exported_wstypes = lambda: {
+            "planes": {"ModJet_Test": [1, 1, 1, 999]},
+            "helicopters": {},
+            "weapons": {"{MOD-AAM-1}": [4, 4, 7, 199], "MOD-AAM-1": [4, 4, 7, 199]},
+        }
+        wh3 = warehouses.set_warehouse_inventory(mid, "Batumi", aircraft={"ModJet_Test": 2},
+                                                 weapons={"{MOD-AAM-1}": 12})
+        wh3_cnt = wh3["weapons_entries"]
+        wh4 = warehouses.set_warehouse_inventory(mid, "Batumi", weapons={"MOD-AAM-1": 24})
+        raw_batumi = warehouses.get_warehouse(mid, "Batumi", raw=True)
+        matched_mod_w = [
+            e for e in (raw_batumi.get("weapons") or {}).values()
+            if isinstance(e, dict) and isinstance(e.get("wsType"), dict)
+            and [e["wsType"].get(i, e["wsType"].get(str(i))) for i in range(1, 5)] == [4, 4, 7, 199]
+        ]
+        ok("warehouses: mods.exported_wstypes aircraft + weapons + in-place dedup",
+           wh3["aircraft"]["planes"].get("ModJet_Test") == 2
+           and wh4["weapons_entries"] == wh3_cnt
+           and len(matched_mod_w) == 1
+           and matched_mod_w[0]["initialAmount"] == 24,
+           (wh3, wh4, matched_mod_w))
         mods.exported_wstypes = orig_mod_ws
 
         # ------------------------------------------------------------------ #
@@ -315,6 +336,13 @@ def main() -> int:
         hg = mission(mid).find_group("Hornet")
         ok("groups: add_unit_to_group does not burn extra IDs and converts Player->Client",
            next_after - next_before == 1 and len(hg.units) == 2, (next_before, next_after, len(hg.units)))
+        ok("groups: add_unit_to_group refuses mixed aircraft types",
+           raises(groups.add_unit_to_group, mid, "Hornet", unit_type_id="F-16C_50", contains="mix"))
+        flights.create_untasked_flight(mid, "USA", "E-3A", position={"lat": 42.15, "lon": 42.2},
+                                       start="air", group_name="AWACS_Test")
+        aw_add = groups.add_unit_to_group(mid, "AWACS_Test", skill_level="Client")
+        ok("groups: add_unit_to_group warns on non-flyable Client",
+           bool(aw_add.get("warnings")) and "flyable" in aw_add["warnings"][0].lower(), aw_add)
 
         # move_group: parked flight refused; FARP moves 150 m support truck + linked heli
         heli_f = flights.create_untasked_flight(mid, "USA", "UH-1H", start="cold", airfield="SoloFARP",
@@ -360,6 +388,59 @@ def main() -> int:
         groups.delete_group(mid, "Tunguska")
         ok("groups: delete_group cleans up tree_clear zone",
            not any(z.name.endswith("Tunguska") for z in mission(mid).triggers.zones()))
+
+        # 5b. Template tools (shipped + yours/-copy, ship templates, default country, clear_trees)
+        fake_inst = tmp / "fake_dcs"
+        fake_sg = tmp / "fake_sg"
+        (fake_inst / "MissionEditor" / "data" / "scripts").mkdir(parents=True)
+        (fake_sg / "MissionEditor").mkdir(parents=True)
+        (fake_inst / "MissionEditor" / "data" / "scripts" / "templates.lua").write_text(
+            'templates = {\n'
+            '  ["SA-6 SAM Battery"] = {type="vehicle", countryId=0, units={{name="Kub 1S91 str", dx=0, dy=0, heading=0}, {name="Kub 2P25 ln", dx=40, dy=0, heading=0}}},\n'
+            '  ["Tank Platoon"] = {type="vehicle", countryId=0, units={{name="T-72B", dx=0, dy=0, heading=0}, {name="T-72B", dx=30, dy=0, heading=0}}},\n'
+            '  ["Carrier Group"] = {type="ship", countryId=2, units={{name="CVN_71", dx=0, dy=0, heading=0}, {name="PERRY", dx=300, dy=200, heading=0}}},\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        (fake_sg / "MissionEditor" / "templates.lua").write_text(
+            'templates = {\n'
+            '  ["Tank Platoon"] = {type="vehicle", countryId=0, units={{name="T-72B", dx=0, dy=0, heading=0}, {name="T-72B", dx=30, dy=0, heading=0}}},\n'
+            '  ["SA-6 SAM Battery"] = {type="vehicle", countryId=0, units={{name="Kub 1S91 str", dx=0, dy=0, heading=0}, {name="Kub 2P25 ln", dx=60, dy=0, heading=0}}},\n'
+            '  ["My Custom Ships"] = {type="ship", countryId=2, units={{name="PERRY", dx=0, dy=0, heading=0}}},\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        paths.install_dir = lambda: fake_inst  # type: ignore[assignment]
+        paths.saved_games_dir = lambda: fake_sg  # type: ignore[assignment]
+        ed_data.me_templates.cache_clear()
+
+        all_tpl = {t["name"]: t for t in groups.list_templates()}
+        ship_tpl = {t["name"]: t for t in groups.list_templates(kind="ship")}
+        usa_tpl = {t["name"]: t for t in groups.list_templates(country="USA")}
+        ok("templates: source tracking, -copy disambiguation & kind/country filters",
+           all_tpl["SA-6 SAM Battery"]["source"] == "shipped"
+           and all_tpl["SA-6 SAM Battery-copy"]["source"] == "yours"
+           and "Tank Platoon-copy" not in all_tpl
+           and set(ship_tpl) == {"Carrier Group", "My Custom Ships"}
+           and set(usa_tpl) == {"Carrier Group", "My Custom Ships"}
+           and all_tpl["Carrier Group"]["placeable"] is True,
+           all_tpl)
+
+        ok("templates: ship template refuses dry land",
+           raises(groups.add_template_group, mid, "Carrier Group", position={"lat": 42.18, "lon": 42.48},
+                  contains="dry land"))
+        cg_res = groups.add_template_group(mid, "Carrier Group", position={"lat": 41.9, "lon": 41.0},
+                                           group_name="CSG Template")
+        ok("templates: ship template places ShipGroup with default country USA",
+           cg_res["category"] == "ship" and cg_res["country"] == "USA" and len(cg_res["units"]) == 2, cg_res)
+
+        ok("templates: AD template refuses clear_trees=False",
+           raises(groups.add_template_group, mid, "SA-6 SAM Battery", position={"lat": 42.25, "lon": 42.65},
+                  clear_trees=False, contains="clear_trees"))
+        sa6_res = groups.add_template_group(mid, "SA-6 SAM Battery", position={"lat": 42.25, "lon": 42.65},
+                                            group_name="SA6 Template")
+        ok("templates: AD template resolves default country Russia + auto tree_clear",
+           sa6_res["country"] == "Russia" and "tree_clear" in sa6_res, sa6_res)
 
         # ------------------------------------------------------------------ #
         # 6. Zones & Percentage Attrition Goals
@@ -420,7 +501,7 @@ def main() -> int:
         sites.create_farp(vmid, "USA", {"x": tc.x + 2000, "y": tc.y + 2000}, name="AuditFARP")
         groups.add_vehicle_group(vmid, "USA", "M978 HEMTT Tanker", {"x": tc.x + 2220, "y": tc.y + 2000},
                                  group_name="FarFuel")
-        # 2) Bf-109K-4 invalid frequency + human waypoint below terrain + waypoint lock error
+        # 2) Bf-109K-4 invalid frequency + Check 25 (human waypoint > 50m AGL warning) + clean ground-level Client flight
         bf = flights.create_untasked_flight(vmid, "Germany", "Bf-109K-4", start="air",
                                             position={"x": tc.x + 3000, "y": tc.y + 3000}, altitude_m=1500,
                                             client=True, group_name="Kurfurst")
@@ -431,14 +512,30 @@ def main() -> int:
         kp1, kp2 = vm.find_group("Kurfurst").points[1], vm.find_group("Kurfurst").points[2]
         kp2.ETA_locked = True
         kp2.ETA = 0.0
+        flights.create_untasked_flight(vmid, "USA", "F-16C_50", start="air",
+                                       position={"x": tc.x + 2500, "y": tc.y + 2500}, altitude_m=2000,
+                                       client=True, group_name="GroundTgtClient")
+        route.add_waypoint(vmid, "GroundTgtClient", {"x": tc.x, "y": tc.y}, altitude_m=450)
+        route.add_waypoint(vmid, "GroundTgtClient", {"x": tc.x + 1000, "y": tc.y}, altitude_m=0)
+        vm.find_group("GroundTgtClient").points[2].alt_type = "RADIO"
         # 3) Ground route over water
         groups.add_vehicle_group(vmid, "Russia", "T-72B", {"x": x0 + 1500, "y": y0 + 2000}, group_name="WetRoute")
         route.add_waypoint(vmid, "WetRoute", {"x": x0 + 1500, "y": y0 + 200})
         # 4) Broken warehouse wsType
         warehouses.set_warehouse_properties(vmid, "Batumi", unlimited_aircraft=False)
         vm.terrain.airports["Batumi"].weapons[0] = {"initialAmount": 5, "wsType": [0, 0, 0, 0]}
-        # 5) Condition-less non-start trigger
+        # 5) Condition-less non-start trigger + missing trigger resource & triggered actions
         triggers.add_trigger(vmid, "NoCond", "once", [], [{"type": "SetFlag", "flag": 5}])
+        tr_res = TriggerOnce(comment="MissingResAndTasks")
+        tr_res.add_action(DoScriptFile(ResourceKey("ResKey_Missing_999")))
+        wet_gid = vm.find_group("WetRoute").id
+        far_gid = vm.find_group("FarFuel").id
+        triggers.add_triggered_action(vmid, "FarFuel", "OptAlarmState", {"value": 2})
+        tr_res.add_action(AITaskPush(wet_gid, 99))
+        tr_res.add_action(AITaskSet(wet_gid, 5))
+        tr_res.add_action(AITaskPush(999999, 1))
+        tr_res.add_action(AITaskPush(far_gid, 1))
+        vm.triggerrules.triggers.append(tr_res)
 
         # 6) Zones (circle + polygon) so diagnostic overlay renders them
         triggers.add_zone(vmid, "DiagCircle", {"x": tc.x + 1500, "y": tc.y + 1500}, radius_m=400)
@@ -448,13 +545,24 @@ def main() -> int:
         ])
 
         val = report.validate(vmid)
-        checks_found = {c["check"] for c in val["errors"] + val["warnings"]}
+        err_checks = {c["check"] for c in val["errors"]}
+        warn_checks = {c["check"] for c in val["warnings"]}
+        checks_found = err_checks | warn_checks
         ok("validate: all new parity checks triggered",
            {"farp_service_out_of_range", "invalid_frequency", "human_waypoint_above_terrain",
             "waypoint_speed_above_max", "waypoint_lock_invalid", "waypoint_eta_unreachable",
-            "ground_route_water", "warehouse_broken_wstype", "trigger_no_conditions"} <= checks_found
+            "ground_route_water", "warehouse_broken_wstype", "trigger_no_conditions",
+            "trigger_missing_resource", "trigger_missing_triggered_action", "trigger_missing_group"} <= checks_found
+           and "human_waypoint_above_terrain" in warn_checks
+           and "human_waypoint_above_terrain" not in err_checks
+           and not any(w.get("check") == "human_waypoint_above_terrain" and w.get("group") == "GroundTgtClient"
+                       for w in val["warnings"])
+           and any(w.get("check") == "trigger_missing_triggered_action" and w.get("group") == "WetRoute"
+                   for w in val["warnings"])
+           and not any(w.get("check") == "trigger_missing_triggered_action" and w.get("group") == "FarFuel"
+                       for w in val["warnings"])
            and bool(val["farp_services"]),
-           sorted(checks_found))
+           (sorted(err_checks), sorted(warn_checks)))
 
         rep_full_d = report.mission_report(vmid, detail="full")
         ok("mission_report: detail='full' includes triggers and goals",
@@ -529,6 +637,9 @@ def main() -> int:
         paths.DATA_DIR = orig_data_dir
         terrain._export_dir = orig_export_dir
         mods.exported_wstypes = orig_mod_ws
+        paths.install_dir = orig_install_dir
+        paths.saved_games_dir = orig_sg_dir
+        ed_data.me_templates.cache_clear()
         shutil.rmtree(tmp, ignore_errors=True)
 
     passed = sum(1 for _, c, _ in RESULTS if c)
