@@ -70,8 +70,10 @@ local KNOWN = __KNOWN__
 local ok_main, err_main = pcall(function()
   local lfs = require('lfs')
   local WRITE = lfs.writedir()
+  local SEP = WRITE:sub(-1)
+  if SEP ~= '\\' and SEP ~= '/' then SEP = '/' end
   local OUT_DIR = WRITE .. 'dcs-mcp-local'
-  local HOOK_FILE = WRITE .. 'Scripts\\Hooks\\__HOOK_NAME__'
+  local HOOK_FILE = WRITE .. 'Scripts' .. SEP .. 'Hooks' .. SEP .. '__HOOK_NAME__'
   local exported = false
 
   local function esc(s)
@@ -241,7 +243,7 @@ local ok_main, err_main = pcall(function()
   local function status(ok, err, trigger, how, count)
     pcall(function()
       lfs.mkdir(OUT_DIR)
-      local f = io.open(OUT_DIR .. '\\mod-export-status.json', 'w')
+      local f = io.open(OUT_DIR .. SEP .. 'mod-export-status.json', 'w')
       if f then
         f:write(to_json({ok = ok, error = err and tostring(err) or nil, trigger = trigger, source = how,
                          units = count, time = os.date('!%Y-%m-%dT%H:%M:%SZ')}))
@@ -296,10 +298,10 @@ local ok_main, err_main = pcall(function()
       count = #entries
       local mods = {}
       for _, sub in ipairs({'aircraft', 'tech'}) do
-        local base = WRITE .. 'Mods\\' .. sub
+        local base = WRITE .. 'Mods' .. SEP .. sub
         if lfs.attributes(base) then
           for d in lfs.dir(base) do
-            if d ~= '.' and d ~= '..' and lfs.attributes(base .. '\\' .. d, 'mode') == 'directory' then
+            if d ~= '.' and d ~= '..' and lfs.attributes(base .. SEP .. d, 'mode') == 'directory' then
               mods[#mods + 1] = sub .. '/' .. d
             end
           end
@@ -307,7 +309,7 @@ local ok_main, err_main = pcall(function()
       end
       local okv, ver = pcall(function() return __DCS_VERSION__ end)
       lfs.mkdir(OUT_DIR)
-      local f = assert(io.open(OUT_DIR .. '\\mod-export.json', 'w'))
+      local f = assert(io.open(OUT_DIR .. SEP .. 'mod-export.json', 'w'))
       f:write(to_json({format = 2, dcs_version = okv and str(ver) or nil, source = how, trigger = trigger,
                        time = os.date('!%Y-%m-%dT%H:%M:%SZ'), mods = mods, units = entries, weapons = weapons}))
       f:close()
