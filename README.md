@@ -16,7 +16,7 @@ Crone_FreeDCS_MCP
 │  ├─ paths.py       DCS installation (env DCS_INSTALL, stored path, registry/Steam, default folders), Saved Games
 │  ├─ ed_data.py     reads ED Lua files via lupa: templates.lua, beacons/radios per map, weather presets, default coalitions
 │  ├─ mods.py        mod export hook, registering mod types in pydcs, placeholders for unknown types
-│  ├─ compat.py      pass-through trigger predicates, dynamic unknown countries, unsupported-map check
+│  ├─ compat.py      pass-through trigger predicates, dynamic unknown countries, Extended F10 ForcedOptions support, unsupported-map check
 │  └─ tools/         one module per area (see below)
 └─ tests/
    ├─ test_tools.py     164 steps across all areas, tools called directly
@@ -162,7 +162,8 @@ pydcs only knows the unit types it ships with. Mods, and DCS units newer than th
 2. Start DCS once until the main menu. On every start the hook writes all unit types pydcs does not know to `Saved Games\DCS\dcs-mcp-local\mod-export.json`, including:
    - pylons with their launchers and weapon names,
    - tasks and default task,
-   - radio presets, countermeasures and aircraft properties.
+   - radio presets, countermeasures and aircraft properties,
+   - warehouse wsTypes for aircraft (`warehouse_wstypes`, used by `set_warehouse_inventory`).
 
    The hook only reads the unit database and never changes anything. With `install_mod_export(one_time=True)` it deletes itself after the first successful run.
 3. Run `register_mod_types`, or restart the server, which registers an existing export automatically.
@@ -187,7 +188,7 @@ Verified in DCS: on the first start the hook exported 12 unknown types, which al
 - a FARP or helipad (`list_helipads`), for helicopters,
 - a ship with a deck, such as a carrier; planes can only start from those.
 
-`parking_ids` places the aircraft on chosen spots (ids from `list_parking_spots`, one per aircraft). A spot that does not exist, is taken or does not fit the type is refused. `land_at`, `add_waypoint(waypoint_type="land", airfield=...)` and `modify_waypoint(index=0, airfield=...)` (flight rebasing) accept the same three kinds of places.
+`parking_ids` places the aircraft on chosen spots (ids from `list_parking_spots`, one per aircraft). A spot that does not exist, is taken or does not fit the type is refused. `land_at`, `add_waypoint(waypoint_type="land", airfield=...)` and `modify_waypoint(index=0, airfield=...)` (flight rebasing) accept the same three kinds of places. Non-zero waypoints (`wp1..N`) default to `ETA_locked=False` and `speed_locked=True` just like the Mission Editor.
 
 **Troop lift.** `make_troop_transport` wires an AI helicopter lift: a pickup waypoint (Embarking) and a drop waypoint (Disembarking) on the helicopter, plus a wait point (EmbarkToTransport) for each troop group. `create_transport_flight(embark_group=...)` builds the helicopter and the lift in one call.
 
@@ -219,6 +220,7 @@ The helicopter lands `landing_offset_m` from the troops, inside their `pickup_ra
 - `set_warehouse_inventory`: flat and nested (`planes`/`helicopters`) aircraft stock, `others_amount`, and automatic `wsType` lookup across mission warehouses and `mod-export.json`.
 - `add_unit_to_group`, `move_group`, `clone_group`, `delete_group`: ME-faithful multi-unit/parking placement, `Player`->`Client` handling, tail/callsign/task ID remapping, FARP 150 m support-unit co-movement and full cascading deletion cleanup.
 - `add_polygon_zone`, `modify_zone`, `delete_zone`, `add_coalition_attrition_goal`: self-intersection/shape checks, orphan-reference guard, and percentage attrition counters (`percent`, `target_coalition`, `categories`, `count_by="unit"|"group"`).
+- `save_miz(repair_dangling=True)`: automatically cleans up dangling integer unit/group/zone references in triggers and goals before writing (without touching compat pass-through predicates).
 - `drawing`: named colors (`color_name`/`fill_name`), dict RGBA, font validation, oblong `resolution`, and 0-based `index` listing/removal (`renumbered`).
 
 **`validate`, `mission_report` and `build_diagnostic_miz`** also check and visualize:
@@ -252,7 +254,7 @@ The map extent combines pydcs' map bounds with the box around all airfields, bec
 - **Warehouse stock**: `set_warehouse_inventory` resolves `wsType` for new entries from existing warehouses in the mission, `mod-export.json`, dotted-quad `"a.b.c.d"` keys, or an explicit `wsType` dict/list. Unknown weapons with no `wsType` in any of those sources require an explicit `wsType`.
 - **Coalitions**: a new pydcs mission assigns countries differently from the current Mission Editor. Use `set_country_coalition` to adjust.
 - **Data version**: unit and weapon data depends on the pydcs version. New modules may be missing until the next release (`uv lock --upgrade-package pydcs`) or can be imported with `install_mod_export` (section 4).
-- **ME fixes**: the server does not repair everything the Mission Editor corrects when saving. Open finished missions once in the ME and check them.
+- **ME fixes**: `save_miz` repairs dangling trigger/goal references (`repair_dangling=True`) and non-zero waypoints default to `ETA_locked=False` like the ME, though the server still does not replicate every Mission Editor save fix. For complex missions, a quick check in the ME is recommended.
 - **Older ED missions**: unknown country IDs, unknown trigger actions/conditions, and missing Mission Editor defaults are handled automatically by `open_miz` and preserved on save; only missions on maps that pydcs does not support yet (such as `Iraq`, which has no terrain or projection data in pydcs 1.0.0) still fail to open, with a clear error message naming the unsupported map.
 - **Trains**: no railway data. DCS snaps a train to the nearest railway, however far away that is.
 - **No live access**: the server only edits files and has no connection to the running sim, just like the original.
