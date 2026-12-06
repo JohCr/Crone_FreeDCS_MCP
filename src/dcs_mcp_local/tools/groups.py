@@ -1309,3 +1309,302 @@ def set_country_coalition(mission_id: str, country_name: str, coalition: str) ->
         del m.coalition[current].countries[c.name]
         m.coalition[side].add_country(c)
     return {"country": country_name, "coalition": side}
+
+
+@mcp.tool()
+def apply_default_coalitions(mission_id: str) -> dict[str, Any]:
+    """Apply DCS Mission Editor default_coalitions.lua sides to this mission's countries."""
+    from dcs import coalition as _dcoal, countries
+
+    m = mission(mission_id)
+    defaults = ed_data.default_coalitions()
+    if not defaults:
+        return {
+            "applied": False,
+            "source": "none",
+            "reason": "default_coalitions.lua not found in Saved Games or DCS install",
+            "counts": {s: (len(m.coalition[s].countries) if s in m.coalition else 0) for s in ("blue", "red", "neutrals")},
+        }
+    touch(mission_id)
+    moved, added = 0, 0
+    seen: set[str] = set()
+    for raw_side, entries in defaults.items():
+        side = {"neutral": "neutrals"}.get(str(raw_side).lower(), str(raw_side).lower())
+        if side not in ("blue", "red", "neutrals") or not isinstance(entries, (list, dict)):
+            continue
+        if side not in m.coalition:
+            m.coalition[side] = _dcoal.Coalition(side, {"x": 0, "y": 0})
+        seq = entries.values() if isinstance(entries, dict) else entries
+        for entry in seq:
+            if entry is None:
+                continue
+            cls = None
+            if isinstance(entry, (int, float)) and not isinstance(entry, bool):
+                cls = countries.country_dict.get(int(entry))
+            elif isinstance(entry, str):
+                if entry.isdigit():
+                    cls = countries.country_dict.get(int(entry))
+                else:
+                    cls = next(
+                        (
+                            c
+                            for c in vars(countries).values()
+                            if isinstance(c, type) and getattr(c, "name", "").lower() == entry.lower()
+                        ),
+                        None,
+                    )
+            if cls is None:
+                continue
+            cname = cls.name
+            if cname in seen:
+                continue
+            seen.add(cname)
+            cur = side_of_country(m, cname)
+            if cur is None:
+                m.coalition[side].add_country(cls())
+                added += 1
+            elif cur != side:
+                cobj = country(m, cname)
+                del m.coalition[cur].countries[cobj.name]
+                m.coalition[side].add_country(cobj)
+                moved += 1
+    return {
+        "applied": True,
+        "moved": moved,
+        "added": added,
+        "counts": {s: (len(m.coalition[s].countries) if s in m.coalition else 0) for s in ("blue", "red", "neutrals")},
+    }
+
+
+@mcp.tool()
+def configure_carrier(
+    mission_id: str,
+    group_name: str,
+    tacan_channel: int | None = None,
+    tacan_band: str = "X",
+    tacan_callsign: str = "CVN",
+    icls_channel: int | None = None,
+    link4_mhz: float | None = None,
+    acls: bool = False,
+    atc_freq_mhz: float | None = None,
+    into_wind: bool = False,
+    target_wod_knots: float = 25.0,
+    leg_nm: float = 20.0,
+    recovery_tanker: bool = False,
+    tanker_type: str = "S-3B Tanker",
+    tanker_altitude_m: float = 2438.0,
+    tanker_speed_knots: float = 270.0,
+    tanker_tacan_channel: int | None = None,
+    tanker_tacan_band: str = "X",
+    tanker_tacan_callsign: str = "ARC",
+    tanker_freq_mhz: float | None = None,
+    terrain_check: bool = True,
+) -> dict[str, Any]:
+    """Configure carrier/LHA recovery ops: TACAN, ICLS, Link4, ACLS, ATC freq, into-the-wind BRC leg, and recovery tanker.
+
+    into_wind=True turns the carrier into the surface wind (BRC = wind_to + 180 deg) with a steam leg calculated
+    to achieve target_wod_knots (wind-over-deck), verifying all samples along the leg remain on water when terrain_check=True.
+    """
+    from dcs.point import MovingPoint
+    from . import flights, loadouts, terrain
+
+    m = mission(mission_id)
+    _side, ctry, cat, g = find_group(m, group_name)
+    if cat != "ship":
+        raise ValueError(f"Group '{group_name}' is a {cat} group, expected a ship group.")
+    if not g.units or not g.points:
+        raise ValueError(f"Ship group '{group_name}' has no units or route waypoints.")
+
+    if tacan_channel is not None:
+        if not 1 <= int(tacan_channel) <= 126:
+            raise ValueError(f"tacan_channel {tacan_channel} out of range 1..126.")
+        if tacan_band.upper() not in ("X", "Y"):
+            raise ValueError(f"tacan_band must be 'X' or 'Y', got '{tacan_band}'.")
+    if icls_channel is not None and not 1 <= int(icls_channel) <= 20:
+        raise ValueError(f"icls_channel {icls_channel} out of range 1..20.")
+    if link4_mhz is not None and not 225.0 <= float(link4_mhz) <= 400.0:
+        raise ValueError(f"link4_mhz {link4_mhz} out of UHF Link-4 range 225..400 MHz.")
+    if atc_freq_mhz is not None and float(atc_freq_mhz) <= 0:
+        raise ValueError(f"atc_freq_mhz must be positive, got {atc_freq_mhz}.")
+    if leg_nm <= 0:
+        raise ValueError("leg_nm must be > 0.")
+    if target_wod_knots < 0:
+        raise ValueError("target_wod_knots must be >= 0.")
+
+    if recovery_tanker:
+        unit_type("plane", tanker_type)
+        if tanker_freq_mhz is not None and not loadouts.is_freq_valid_for_airframe(tanker_type, float(tanker_freq_mhz)):
+            raise ValueError(f"tanker_freq_mhz {tanker_freq_mhz} is out of radio range for '{tanker_type}'.")
+        if tanker_tacan_channel is not None:
+            if not 1 <= int(tanker_tacan_channel) <= 126:
+                raise ValueError(f"tanker_tacan_channel {tanker_tacan_channel} out of range 1..126.")
+            if tanker_tacan_band.upper() not in ("X", "Y"):
+                raise ValueError(f"tanker_tacan_band must be 'X' or 'Y', got '{tanker_tacan_band}'.")
+
+    wind_info: dict[str, Any] | None = None
+    p0 = g.units[0].position
+    p1 = None
+    th = m.terrain.__class__.__name__
+    if into_wind:
+        wind = m.weather.wind_at_ground
+        wind_kts = float(wind.speed) / 0.514444
+        brc_deg = (
+            (float(wind.direction) + 180.0) % 360.0
+            if wind.speed > 0
+            else float(getattr(g.units[0], "heading", 0.0) or 0.0) % 360.0
+        )
+        if target_wod_knots == 0:
+            ship_speed_kts = 0.0
+        else:
+            ship_speed_kts = min(30.0, max(5.0, float(target_wod_knots) - wind_kts))
+        actual_wod_kts = round(wind_kts + ship_speed_kts, 1)
+        p1 = p0.point_from_heading(brc_deg, float(leg_nm) * 1852.0)
+        if terrain_check:
+            for i in range(1, 11):
+                frac = i / 10.0
+                sample_pt = p0.point_from_heading(brc_deg, float(leg_nm) * 1852.0 * frac)
+                if not terrain.sample(th, sample_pt)["is_water"]:
+                    raise ValueError(
+                        f"Carrier '{group_name}' recovery leg ({leg_nm} nm on BRC {round(brc_deg)} deg) "
+                        f"crosses land at {round(float(leg_nm) * frac, 1)} nm. Pass terrain_check=False to override."
+                    )
+        wind_info = {
+            "brc_deg": round(brc_deg, 1),
+            "wind_kts": round(wind_kts, 1),
+            "ship_speed_kts": round(ship_speed_kts, 1),
+            "wod_kts": actual_wod_kts,
+            "leg_nm": float(leg_nm),
+            "leg_end": {"x": round(p1.x, 1), "y": round(p1.y, 1)},
+        }
+
+    touch(mission_id)
+    u0 = g.units[0]
+    wp0 = g.points[0]
+
+    def _replace_wrapped(tasks_list: list[Any], action_id: str, new_cmd: Any) -> None:
+        tasks_list[:] = [
+            t for t in tasks_list
+            if not (
+                getattr(t, "id", None) == "WrappedAction"
+                and hasattr(t, "dict")
+                and t.dict().get("params", {}).get("action", {}).get("id") == action_id
+            )
+        ]
+        tasks_list.append(new_cmd)
+
+    if tacan_channel is not None:
+        _replace_wrapped(
+            wp0.tasks,
+            "ActivateBeacon",
+            task.ActivateBeaconCommand(
+                channel=int(tacan_channel),
+                modechannel=tacan_band.upper(),
+                callsign=tacan_callsign,
+                bearing=True,
+                unit_id=u0.id,
+                aa=False,
+            ),
+        )
+    if icls_channel is not None:
+        _replace_wrapped(
+            wp0.tasks,
+            "ActivateICLS",
+            task.ActivateICLSCommand(channel=int(icls_channel), unit_id=u0.id),
+        )
+    if link4_mhz is not None:
+        l4 = task.ActivateLink4Command(frequency=int(round(float(link4_mhz))), unit_id=u0.id)
+        l4.params["action"]["params"]["frequency"] = int(round(float(link4_mhz) * 1e6))
+        _replace_wrapped(wp0.tasks, "ActivateLink4", l4)
+    if acls:
+        _replace_wrapped(wp0.tasks, "ActivateACLS", task.ActivateACLSCommand(unit_id=u0.id))
+    if atc_freq_mhz is not None:
+        hz = int(round(float(atc_freq_mhz) * 1e6))
+        for u in g.units:
+            if hasattr(u, "set_frequency"):
+                u.set_frequency(hz)
+        g.frequency = float(atc_freq_mhz)
+        _replace_wrapped(
+            wp0.tasks,
+            "SetFrequency",
+            task.SetFrequencyCommand(frequency=float(atc_freq_mhz), modulation=task.Modulation.AM, power=10),
+        )
+
+    if wind_info is not None and p1 is not None:
+        brc_deg = wind_info["brc_deg"]
+        speed_ms = wind_info["ship_speed_kts"] * 0.514444
+        for u in g.units:
+            u.heading = brc_deg
+        wp0.speed = speed_ms
+        wp1 = MovingPoint(p1)
+        wp1.type = "Turning Point"
+        wp1.action = PointAction.TurningPoint
+        wp1.alt = 0
+        wp1.speed = speed_ms
+        wp1.name = "Recovery Leg"
+        g.points = [wp0, wp1]
+
+    tanker_info: dict[str, Any] | None = None
+    if recovery_tanker:
+        _, tg, t_alt, t_spd = flights.build_flight(
+            mission_id,
+            "Refueling",
+            ctry.name,
+            tanker_type,
+            **flights._kw(
+                f"{g.name} Recovery Tanker",
+                1,
+                "air",
+                None,
+                {"x": p0.x, "y": p0.y},
+                float(tanker_altitude_m),
+                float(tanker_speed_knots) * 1.852,
+                None,
+                False,
+                None,
+                False,
+                None,
+                None,
+                tanker_freq_mhz,
+                None,
+                False,
+                terrain_check=False,
+            ),
+        )
+        tg.points[0].tasks.append(
+            task.RecoveryTanker(g.id, speed=float(tanker_speed_knots) * 0.514444, altitude=float(tanker_altitude_m),
+                                lastWaypoint=None)
+        )
+        if tanker_tacan_channel is not None:
+            tg.points[0].tasks.append(
+                task.ActivateBeaconCommand(
+                    channel=int(tanker_tacan_channel),
+                    modechannel=tanker_tacan_band.upper(),
+                    callsign=tanker_tacan_callsign,
+                    bearing=True,
+                    unit_id=tg.units[0].id,
+                    aa=True,
+                )
+            )
+        hold_pt = p1 if p1 is not None else p0.point_from_heading(float(getattr(u0, "heading", 0.0) or 0.0), 9260.0)
+        flights._wp(m, tg, hold_pt, t_alt, t_spd, "Recovery Station")
+        tanker_info = {
+            "group": str(tg.name),
+            "type": tanker_type,
+            "altitude_m": float(tanker_altitude_m),
+            "speed_knots": float(tanker_speed_knots),
+            "tacan": f"{int(tanker_tacan_channel)}{tanker_tacan_band.upper()} {tanker_tacan_callsign}"
+            if tanker_tacan_channel is not None
+            else None,
+            "frequency_mhz": tanker_freq_mhz,
+        }
+
+    return {
+        "group": str(g.name),
+        "tacan": f"{int(tacan_channel)}{tacan_band.upper()} {tacan_callsign}" if tacan_channel is not None else None,
+        "icls_channel": int(icls_channel) if icls_channel is not None else None,
+        "link4_mhz": float(link4_mhz) if link4_mhz is not None else None,
+        "acls": bool(acls),
+        "atc_freq_mhz": float(atc_freq_mhz) if atc_freq_mhz is not None else None,
+        "into_wind": wind_info,
+        "recovery_tanker": tanker_info,
+    }

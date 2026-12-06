@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import inspect
 import math
+import os
 from typing import Any
 
 from dcs import action, condition, goals, mapping, triggers
-from dcs.translation import String
+from dcs.translation import ResourceKey, String
 
-from ..core import find_group, find_unit, iter_groups, jsonable, mcp, mission, point_out, to_point, touch
+from ..core import find_group, find_unit, iter_groups, jsonable, mcp, mission, point_out, session, to_point, touch
 from .read import _airport
 
 COND_BY_NAME = {cls.__name__: cls for cls in condition.condition_map.values()}
@@ -238,18 +239,28 @@ def delete_zone(mission_id: str, name: str, force: bool = False) -> dict[str, An
 # Building conditions and actions
 # --------------------------------------------------------------------------- #
 def _conv(m, pname: str, value: Any) -> Any:
+    if isinstance(value, ResourceKey):
+        return value
     low = pname.lower()
     if isinstance(value, str):
-        if low == "unit":
+        if low in ("unit", "unit_id", "unitid", "zoneunit"):
             return find_unit(m, value)[4].id
-        if low in ("group", "group_id"):
+        if low in ("group", "group_id", "groupid"):
             return find_group(m, value)[3].id
-        if low in ("zone", "zone_id"):
+        if low in ("zone", "zone_id", "zoneid"):
             return _zone(m, value).id
         if low in ("text", "radiotext", "comment", "message"):
             return m.string(value)
         if low in ("airdromelist",):
             return [_airport(m, value).id]
+        if low == "file_res_key":
+            files = m.map_resource.files.get("DEFAULT", {})
+            if value in files or value.startswith("ResKey_"):
+                return ResourceKey(value)
+            p = os.path.abspath(os.path.expandvars(os.path.expanduser(value)))
+            if os.path.isfile(p):
+                return m.map_resource.add_resource_file(p)
+            raise ValueError(f"Resource key or existing file not found: '{value}'")
     if isinstance(value, list) and low == "airdromelist":
         return [_airport(m, v).id if isinstance(v, str) else v for v in value]
     return value
@@ -262,6 +273,20 @@ def _build(m, table: dict, kind: str, spec: dict):
     if cls is None:
         raise ValueError(f"Unknown {kind} '{name}'. list_trigger_vocabulary shows all of them.")
     sig = inspect.signature(cls.__init__)
+    if "group" in spec and "groupid" in sig.parameters and "groupid" not in spec:
+        spec["groupid"] = spec.pop("group")
+    if "group_id" in spec and "groupid" in sig.parameters and "groupid" not in spec:
+        spec["groupid"] = spec.pop("group_id")
+    if "action_index" in spec and "task_index" in sig.parameters and "task_index" not in spec:
+        spec["task_index"] = spec.pop("action_index")
+    if "file" in spec and "file_res_key" in sig.parameters and "file_res_key" not in spec:
+        spec["file_res_key"] = spec.pop("file")
+    if "unit" in spec and "unit_id" in sig.parameters and "unit_id" not in spec:
+        spec["unit_id"] = spec.pop("unit")
+    if "unit" in spec and "unitid" in sig.parameters and "unitid" not in spec:
+        spec["unitid"] = spec.pop("unit")
+    if "zone_id" in spec and "zone" in sig.parameters and "zone" not in spec:
+        spec["zone"] = spec.pop("zone_id")
     kwargs = {}
     for p in sig.parameters:
         if p == "self":
@@ -386,6 +411,19 @@ def delete_trigger(mission_id: str, trigger: int | str) -> dict[str, Any]:
     return {"deleted": t.comment, "index": i}
 
 
+def _triggered_action_dicts(g) -> list[dict[str, Any]]:
+    out = []
+    for i, t in enumerate(getattr(g, "tasks", []) or [], 1):
+        d = t.dict() if hasattr(t, "dict") else {}
+        out.append({
+            "action_index": i,
+            "id": d.get("id", getattr(t, "id", type(t).__name__)),
+            "enabled": d.get("enabled", True),
+            "params": jsonable(d.get("params", {})),
+        })
+    return out
+
+
 @mcp.tool()
 def add_triggered_action(mission_id: str, group_name: str, task_type: str, params: dict | None = None) -> dict:
     """Create a 'Triggered Action' on a group (in the editor: Group > Triggered Actions).
@@ -398,6 +436,143 @@ def add_triggered_action(mission_id: str, group_name: str, task_type: str, param
     t = build_task(m, task_type, params)
     g.add_trigger_action(t)
     return {"group": group_name, "action_index": len(g.tasks), "task": t.id}
+
+
+@mcp.tool()
+def list_triggered_actions(mission_id: str, group_name: str) -> list[dict[str, Any]]:
+    """List Triggered Actions on a group with their 1-based action_index."""
+    m = mission(mission_id)
+    _s, _c, _cat, g = find_group(m, group_name)
+    return _triggered_action_dicts(g)
+
+
+@mcp.tool()
+def remove_triggered_action(mission_id: str, group_name: str, action_index: int) -> dict[str, Any]:
+    """Remove a group's Triggered Action by 1-based action_index, renumbering remaining actions and scanning triggers."""
+    m = mission(mission_id)
+    _s, _c, _cat, g = find_group(m, group_name)
+    tasks = getattr(g, "tasks", None)
+    if tasks is None:
+        raise ValueError(f"Group '{group_name}' has no triggered actions.")
+    if not 1 <= action_index <= len(tasks):
+        raise ValueError(f"action_index {action_index} out of range 1..{len(tasks)} for '{group_name}'.")
+    touch(mission_id)
+    removed = tasks.pop(action_index - 1)
+    for idx, t in enumerate(tasks, 1):
+        if hasattr(t, "number"):
+            t.number = idx
+    warnings: list[str] = []
+    for ti, tr in enumerate(m.triggerrules.triggers):
+        for act in tr.actions:
+            ad = act.dict() if hasattr(act, "dict") else {}
+            for key in ("ai_task", "set_ai_task"):
+                val = ad.get(key)
+                if isinstance(val, (list, tuple)) and len(val) >= 2:
+                    tgid, tidx = val[0], val[1]
+                elif isinstance(val, dict):
+                    tgid, tidx = val.get(1), val.get(2)
+                else:
+                    continue
+                if tgid == g.id and isinstance(tidx, int) and not isinstance(tidx, bool):
+                    if tidx == action_index:
+                        warnings.append(f"Trigger {ti} ('{tr.comment}') {ad.get('predicate')} references removed action #{action_index}.")
+                    elif tidx > action_index:
+                        warnings.append(f"Trigger {ti} ('{tr.comment}') {ad.get('predicate')} references #{tidx}, now #{tidx - 1} after removal.")
+    return {
+        "group": str(g.name),
+        "removed_index": action_index,
+        "removed_id": removed.dict().get("id") if hasattr(removed, "dict") else getattr(removed, "id", None),
+        "renumbered": True,
+        "remaining": _triggered_action_dicts(g),
+        "warnings": warnings,
+    }
+
+
+@mcp.tool()
+def set_init_script(mission_id: str, code: str | None = None, file_path: str | None = None) -> dict[str, Any]:
+    """Set or clear the mission Initialization Script (runs before mission start).
+
+    Pass inline Lua code, a local file_path to embed, or neither (both None) to clear.
+    Validates Lua 5.1 syntax before mutating the session.
+    """
+    from .report import lua_syntax_error
+    if code is not None and file_path is not None:
+        raise ValueError("Pass either code or file_path, not both.")
+    resolved = None
+    if code is not None:
+        err = lua_syntax_error(code.lstrip("\ufeff"), "initScript")
+        if err:
+            raise ValueError(f"Lua 5.1 syntax error in init script: {err}")
+    elif file_path is not None:
+        resolved = os.path.abspath(os.path.expandvars(os.path.expanduser(file_path)))
+        if not os.path.isfile(resolved):
+            raise ValueError(f"Script file '{resolved}' does not exist.")
+        with open(resolved, "rb") as fh:
+            text = fh.read().decode("utf-8", "replace").lstrip("\ufeff")
+        err = lua_syntax_error(text, os.path.basename(resolved))
+        if err:
+            raise ValueError(f"Lua 5.1 syntax error in '{os.path.basename(resolved)}': {err}")
+
+    m = touch(mission_id)
+    s = session(mission_id)
+    orig_m = s.original.get("mission") if isinstance(getattr(s, "original", None), dict) else None
+    if code is None and resolved is None:
+        m.init_script = None
+        m.init_script_file = None
+        if isinstance(orig_m, dict):
+            orig_m.pop("initScript", None)
+            orig_m.pop("initScriptFile", None)
+        return {"mode": "cleared"}
+    if code is not None:
+        m.init_script = code
+        m.init_script_file = None
+        if isinstance(orig_m, dict):
+            orig_m.pop("initScriptFile", None)
+        return {"mode": "inline", "bytes": len(code.encode("utf-8"))}
+    rk = m.map_resource.add_resource_file(resolved)
+    m.init_script_file = rk.key
+    m.init_script = None
+    if isinstance(orig_m, dict):
+        orig_m.pop("initScript", None)
+    return {"mode": "file", "resource_key": rk.key, "file": os.path.basename(resolved)}
+
+
+@mcp.tool()
+def add_script_file(mission_id: str, file_path: str, delay_seconds: int = 0,
+                    comment: str | None = None) -> dict[str, Any]:
+    """Embed a Lua script file (checked for Lua 5.1 syntax) and create a MISSION START or delayed ONCE DO SCRIPT FILE trigger."""
+    from .report import lua_syntax_error
+    if delay_seconds < 0:
+        raise ValueError("delay_seconds must be >= 0.")
+    resolved = os.path.abspath(os.path.expandvars(os.path.expanduser(file_path)))
+    if not os.path.isfile(resolved):
+        raise ValueError(f"Script file '{resolved}' does not exist.")
+    with open(resolved, "rb") as fh:
+        text = fh.read().decode("utf-8", "replace").lstrip("\ufeff")
+    err = lua_syntax_error(text, os.path.basename(resolved))
+    if err:
+        raise ValueError(f"Lua 5.1 syntax error in '{os.path.basename(resolved)}': {err}")
+
+    m = touch(mission_id)
+    rk = m.map_resource.add_resource_file(resolved)
+    label = comment or f"Load script {os.path.basename(resolved)}"
+    if delay_seconds > 0:
+        tr = triggers.TriggerOnce(triggers.Event.NoEvent, label)
+        tr.add_condition(condition.TimeAfter(int(delay_seconds)))
+        kind = "once"
+    else:
+        tr = triggers.TriggerStart(comment=label)
+        kind = "mission_start"
+    tr.add_action(action.DoScriptFile(rk))
+    m.triggerrules.triggers.append(tr)
+    return {
+        "trigger_index": len(m.triggerrules.triggers) - 1,
+        "comment": label,
+        "kind": kind,
+        "delay_seconds": int(delay_seconds),
+        "resource_key": rk.key,
+        "file": os.path.basename(resolved),
+    }
 
 
 @mcp.tool()

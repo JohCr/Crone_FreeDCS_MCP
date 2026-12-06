@@ -128,8 +128,11 @@ def _terrain_folder(theater: str) -> Path | None:
     if not base.exists():
         return None
     want = theater.lower().replace(" ", "")
+    aliases = {"marianaislandswwii": "marianaswwii", "marianaswwii": "marianaswwii"}
+    alias = aliases.get(want)
     for d in base.iterdir():
-        if d.is_dir() and d.name.lower().replace(" ", "") in (want, want.replace("map", ""), want + "map"):
+        dlow = d.is_dir() and d.name.lower().replace(" ", "")
+        if dlow and (dlow in (want, want.replace("map", ""), want + "map") or (alias and dlow == alias)):
             return d
     for d in base.iterdir():
         if d.is_dir() and want[:5] in d.name.lower():

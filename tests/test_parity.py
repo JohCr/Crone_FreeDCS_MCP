@@ -631,6 +631,243 @@ def main() -> int:
            and [x["index"] for x in drawing.list_drawings(mid, layer="Common")] == [0, 1],
            rm_d)
 
+        # ------------------------------------------------------------------ #
+        # 12. Flight pre-validation, radio freq sync, uncontrolled & terrain
+        # ------------------------------------------------------------------ #
+        fmid = session.new_miz("Caucasus")["mission_id"]
+        fm = mission(fmid)
+        from dcs_mcp_local.core import to_point as _tp  # noqa: E402
+        tpt = _tp(fm, {"lat": 42.35, "lon": 43.25})
+        tx0, ty0 = tpt.x - 1000, tpt.y - 1000
+        with open(tmp / "export" / "Caucasus_hi.txt", "w") as tfh:
+            tfh.write(f"Caucasus {tx0} {ty0} 100.0 21 21\n")
+            for _ in range(21):
+                tfh.write(" ".join("800,1" for _ in range(21)) + "\n")
+        terrain.import_terrain_export("Caucasus_hi")
+        ok("flights: bad freq rejects before session mutation",
+           raises(flights.create_cap_flight_v2, fmid, "USA", "F-16C_50",
+                  patrol_start={"lat": 42.4, "lon": 43.3}, frequency_mhz=999.0,
+                  position={"lat": 42.35, "lon": 43.25}, altitude_m=1500, contains="radio")
+           and len(read.list_groups(fmid)) == 0)
+        ok("flights: non-flyable client=True rejects before session mutation",
+           raises(flights.create_awacs_flight_v2, fmid, "USA", "E-3A",
+                  orbit_start={"lat": 42.4, "lon": 43.3}, client=True,
+                  position={"lat": 42.35, "lon": 43.25}, altitude_m=1500, contains="not flyable")
+           and len(read.list_groups(fmid)) == 0)
+        ok("flights: air start below terrain+50m refused unless terrain_check=False",
+           raises(flights.create_cap_flight_v2, fmid, "USA", "F-16C_50",
+                  patrol_start={"lat": 42.4, "lon": 43.3},
+                  position={"lat": 42.35, "lon": 43.25}, altitude_m=600, contains="below terrain")
+           and len(read.list_groups(fmid)) == 0)
+        f_ok = flights.create_cap_flight_v2(
+            fmid, "USA", "F-16C_50", patrol_start={"lat": 42.4, "lon": 43.3},
+            start="cold", airfield="Batumi", frequency_mhz=253.5, uncontrolled=True,
+            group_name="SyncedCap",
+        )
+        fg = fm.find_group("SyncedCap")
+        flights.create_cap_flight_v2(
+            fmid, "USA", "F-16C_50", patrol_start={"lat": 42.45, "lon": 43.35},
+            start="cold", airfield="Batumi", frequency_mhz=253.5, client=True,
+            group_name="ClientCap",
+        )
+        ok("flights: valid freq syncs + uncontrolled sets flag",
+           fg.uncontrolled is True and fg.frequency == 253.5
+           and loadouts.list_radios(fmid, "ClientCap")[0]["channels"]["1"] == 253.5,
+           (fg.uncontrolled, f_ok))
+
+        # ------------------------------------------------------------------ #
+        # 13. Triggers aliases, Triggered Actions CRUD, Scripts, Orphan Guard
+        # ------------------------------------------------------------------ #
+        good_lua = str(out_dir / "mission_good.lua")
+        bad_lua = str(out_dir / "mission_bad.lua")
+        Path(good_lua).write_text("local msg = 'ready'\n", encoding="utf-8")
+        Path(bad_lua).write_text("local x = 5 // 2\n", encoding="utf-8")
+
+        scout_g = groups.add_vehicle_group(fmid, "USA", "Soldier M4", {"lat": 42.1, "lon": 42.1},
+                                           group_name="Scout", group_size=2)
+        su1, su2 = scout_g["units"][0]["name"], scout_g["units"][1]["name"]
+        triggers.add_zone(fmid, "MoveZ", {"lat": 42.1, "lon": 42.1}, 500)
+        ta1 = triggers.add_triggered_action(fmid, "SyncedCap", "OptROE", {"value": "WeaponFree"})
+        ta2 = triggers.add_triggered_action(fmid, "SyncedCap", "SetImmortalCommand", {"value": True})
+        ok("triggered actions: list_triggered_actions & get_group include them",
+           len(triggers.list_triggered_actions(fmid, "SyncedCap")) == 2
+           and len(read.get_group(fmid, "SyncedCap")["triggered_actions"]) == 2
+           and ta1["action_index"] == 1 and ta2["action_index"] == 2)
+
+        triggers.add_trigger(
+            fmid, "FriendlyAliasTrig", "once",
+            conditions=[{"type": "UnitInMovingZone", "unit": su1, "zone": "MoveZ", "zoneunit": su2}],
+            actions=[
+                {"type": "AITaskPush", "group": "SyncedCap", "action_index": 2},
+                {"type": "AITaskSet", "group": "SyncedCap", "action_index": 2},
+                {"type": "MessageToUnit", "unit": su1, "text": "Hi", "seconds": 5},
+                {"type": "DoScriptFile", "file": good_lua},
+            ],
+        )
+        rm_ta = triggers.remove_triggered_action(fmid, "SyncedCap", 1)
+        ok("triggered actions: remove renumbers & warns shifted triggers",
+           rm_ta["removed_index"] == 1 and rm_ta["renumbered"] is True
+           and len(rm_ta["remaining"]) == 1 and len(rm_ta["warnings"]) >= 2,
+           rm_ta)
+
+        ok("init script rejects bad Lua 5.1 syntax without mutating",
+           raises(triggers.set_init_script, fmid, code="local x = 5 // 2", contains="Lua 5.1")
+           and mission(fmid).init_script is None)
+        triggers.set_init_script(fmid, code="local init_ok = true\n")
+        init_miz = str(out_dir / "with_init.miz")
+        session.save_miz(fmid, init_miz)
+        mid_init2 = session.open_miz(init_miz)["mission_id"]
+        ok("init script inline roundtrips", mission(mid_init2).init_script == "local init_ok = true\n")
+        triggers.set_init_script(mid_init2)  # clear
+        init_cleared_miz = str(out_dir / "init_cleared.miz")
+        session.save_miz(mid_init2, init_cleared_miz)
+        tbl_cleared = read_miz_tables(init_cleared_miz)["mission"]
+        ok("init script cleared stays cleared across save",
+           "initScript" not in tbl_cleared and "initScriptFile" not in tbl_cleared, tbl_cleared.keys())
+        session.close_miz(mid_init2)
+
+        ok("add_script_file rejects bad Lua 5.1",
+           raises(triggers.add_script_file, fmid, bad_lua, contains="Lua 5.1"))
+        sf1 = triggers.add_script_file(fmid, good_lua, delay_seconds=0, comment="BootScript")
+        sf2 = triggers.add_script_file(fmid, good_lua, delay_seconds=12, comment="DelayedScript")
+        ok("add_script_file builds MissionStart and delayed TimeAfter",
+           sf1["kind"] == "mission_start" and sf2["kind"] == "once" and sf2["delay_seconds"] == 12
+           and triggers.add_script_file.__name__ == "add_script_file")
+
+        res_ref = sf1["resource_key"]
+        ok("remove_resource refuses referenced file unless force=True",
+           raises(mtools.remove_resource, fmid, res_ref, contains="referenced")
+           and "broken_references" in mtools.remove_resource(fmid, res_ref, force=True))
+
+        # set_ai_task dangling cleanup + set_bullseye
+        dmid = session.new_miz("Caucasus")["mission_id"]
+        groups.add_vehicle_group(dmid, "Russia", "T-72B", {"lat": 42.2, "lon": 42.5}, group_name="DoomedArmor")
+        triggers.add_triggered_action(dmid, "DoomedArmor", "OptROE", {"value": "WeaponHold"})
+        triggers.add_trigger(dmid, "SetAIDang", "once", [{"type": "TimeAfter", "seconds": 5}],
+                             [{"type": "AITaskSet", "group": "DoomedArmor", "action_index": 1}])
+        mission(dmid).country("Russia").vehicle_group.clear()
+        sv_d = session.save_miz(dmid, str(out_dir / "dangling_setai.miz"), repair_dangling=True)
+        ok("save_miz repairs dangling set_ai_task", len(sv_d["repaired"]) >= 1, sv_d)
+
+        be_res = mtools.set_bullseye(fmid, "blue", {"lat": 42.22, "lon": 42.44})
+        be_miz = str(out_dir / "bullseye.miz")
+        session.save_miz(fmid, be_miz)
+        mid_be = session.open_miz(be_miz)["mission_id"]
+        be_info = read.get_mission_info(mid_be)["bullseye"]["blue"]
+        ok("set_bullseye moves bullseye & persists",
+           abs(be_info["lat"] - 42.22) < 0.01 and abs(be_info["lon"] - 42.44) < 0.01, (be_res, be_info))
+        session.close_miz(mid_be)
+
+        # ------------------------------------------------------------------ #
+        # 14. ME Default Coalitions + Beacons direction & ILS/Radios fallback
+        # ------------------------------------------------------------------ #
+        fake_dcs = tmp / "fake_dcs_root"
+        (fake_dcs / "MissionEditor" / "data" / "scripts").mkdir(parents=True)
+        (fake_dcs / "Mods" / "terrains" / "Caucasus").mkdir(parents=True)
+        from dcs import countries as _dctry  # noqa: E402
+        (fake_dcs / "MissionEditor" / "data" / "scripts" / "default_coalitions.lua").write_text(
+            f"coalitions = {{ blue = {{ {_dctry.USA.id} }}, red = {{ {_dctry.Russia.id} }}, "
+            f"neutrals = {{ {_dctry.UK.id} }} }}\n",
+            encoding="utf-8",
+        )
+        (fake_dcs / "Mods" / "terrains" / "Caucasus" / "Beacons.lua").write_text(
+            'beacons = {\n'
+            '  { display_name = "Batumi ILS 13", type = "BEACON_TYPE_ILS_LOCALIZER", callsign = "IBT", '
+            '    frequency = 110300000, direction = 125.4, beaconId = "airfield20_0", '
+            '    positionGeo = { latitude = 41.610, longitude = 41.600 } },\n'
+            '  { display_name = "Batumi TACAN", type = "BEACON_TYPE_TACAN", callsign = "BTM", '
+            '    channel = 16, frequency = 978000000 },\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        (fake_dcs / "Mods" / "terrains" / "Caucasus" / "radio.lua").write_text(
+            'radio = {\n'
+            '  { radioId = "airfield20_0", frequency = { {0, 4250000}, {0, 40400000}, {0, 131000000}, {0, 260000000} } },\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        paths.install_dir = lambda: fake_dcs  # type: ignore[assignment]
+        paths.saved_games_dir = lambda: tmp / "fake_sg"  # type: ignore[assignment]
+        ed_data.default_coalitions.cache_clear()
+        ed_data.beacons.cache_clear()
+        ed_data.radios.cache_clear()
+
+        mid_medef = session.new_miz("Caucasus", coalitions="me_default")["mission_id"]
+        mc = mission(mid_medef).coalition
+        ok("new_miz coalitions='me_default' moves countries per default_coalitions.lua",
+           "USA" in mc["blue"].countries and "Russia" in mc["red"].countries and "UK" in mc["neutrals"].countries,
+           {k: list(v.countries) for k, v in mc.items()})
+
+        ils_only = read.list_tacan_beacons(fmid, beacon_type="ILS")
+        bat_af = read.list_airfields(fmid, contains="Batumi")[0]
+        ok("beacons: beacon_type filter & direction_deg + list_airfields atc_mhz & ils",
+           len(ils_only) == 1 and ils_only[0]["direction_deg"] == 125.4
+           and bool(bat_af["atc_mhz"]) and any(i["callsign"] == "IBT" for i in bat_af["ils"]),
+           (ils_only, bat_af))
+        # Direct verify radio.lua fallback matches when atc_radio is missing
+        rmap = read._radios_fallback_map("Caucasus")
+        ok("radios fallback extracts MHz bands from radio.lua",
+           read._match_airfield_radios(type("A", (), {"id": 20, "name": "Batumi"})(), rmap) == {
+               "hf": 4.25, "vhf_low": 40.4, "vhf_high": 131.0, "uhf": 260.0},
+           rmap)
+
+        # ------------------------------------------------------------------ #
+        # 15. Carrier Ops Builder & DCS 2.9+ Weather (Fog2, Halo, METAR, Clouds)
+        # ------------------------------------------------------------------ #
+        w_res = mtools.set_weather(
+            fmid,
+            wind_ground={"dir": 270, "speed": 10 * 0.514444},
+            wind_convention="metar",
+            cloud_preset="Preset5",
+            fog_mode="manual",
+            fog_keyframes=[{"time_s": 600, "thickness_m": 250, "visibility_m": 900},
+                           {"time_s": 0, "thickness_m": 100, "visibility_m": 2000}],
+            halo_preset="CirrusOnly",
+            halo_crystals="BasicHaloCircle",
+        )
+        ok("weather: METAR invert, auto-clamped cloud base, fog2 keyframes sorted & halo",
+           abs(w_res["wind"]["ground"]["dir"] - 90.0) < 0.2
+           and w_res["clouds"]["preset"] == "Preset5"
+           and w_res["fog"]["mode"] == "manual"
+           and [k["time_s"] for k in w_res["fog"]["keyframes"]] == [0, 600]
+           and w_res["halo"]["preset"] == "CirrusOnly",
+           w_res)
+        wmiz = str(out_dir / "weather29.miz")
+        session.save_miz(fmid, wmiz)
+        wmid2 = session.open_miz(wmiz)["mission_id"]
+        w_off = mtools.set_weather(wmid2, fog_mode="off", halo_preset="off")
+        wmiz_off = str(out_dir / "weather29_off.miz")
+        session.save_miz(wmid2, wmiz_off)
+        raw_woff = read_miz_tables(wmiz_off)["mission"]["weather"]
+        ok("weather: fog_mode='off' drops fog2 persistently across save",
+           w_off["fog"]["mode"] == "off" and "fog2" not in raw_woff and raw_woff["enable_fog"] is False,
+           raw_woff.get("fog2"))
+        session.close_miz(wmid2)
+
+        groups.add_ship_group(fmid, "USA", "CVN_71", {"lat": 41.9, "lon": 41.0}, group_name="CVN-71")
+        cvn = groups.configure_carrier(
+            fmid, "CVN-71",
+            tacan_channel=71, tacan_band="X", tacan_callsign="TR",
+            icls_channel=11, link4_mhz=336.5, acls=True, atc_freq_mhz=127.5,
+            into_wind=True, target_wod_knots=25.0, leg_nm=15.0,
+            recovery_tanker=True, tanker_tacan_channel=72, tanker_freq_mhz=255.0,
+        )
+        cvg = mission(fmid).find_group("CVN-71")
+        rtg = mission(fmid).find_group("CVN-71 Recovery Tanker")
+        ok("configure_carrier: BRC into wind, WOD, beacons, ACLS, Link4 & recovery tanker",
+           cvn["into_wind"]["brc_deg"] == 270.0
+           and abs(cvn["into_wind"]["ship_speed_kts"] - 15.0) <= 0.2
+           and abs(cvn["into_wind"]["wod_kts"] - 25.0) <= 0.2
+           and len(cvg.points) == 2
+           and len(cvg.points[0].tasks) == 5
+           and rtg is not None and len(rtg.points) == 2
+           and any(t.id == "RecoveryTanker" for t in rtg.points[0].tasks),
+           cvn)
+        # Steaming East into Georgia coast should fail terrain_check
+        mtools.set_weather(fmid, wind_ground={"dir": 90, "speed": 5}, wind_convention="metar")
+        ok("configure_carrier: into_wind leg crossing land refused",
+           raises(groups.configure_carrier, fmid, "CVN-71", into_wind=True, leg_nm=40.0, contains="crosses land"))
+
     finally:
         for mid_k in list(session.SESSIONS.keys()):
             session.close_miz(mid_k)
@@ -640,6 +877,10 @@ def main() -> int:
         paths.install_dir = orig_install_dir
         paths.saved_games_dir = orig_sg_dir
         ed_data.me_templates.cache_clear()
+        ed_data.default_coalitions.cache_clear()
+        ed_data.beacons.cache_clear()
+        ed_data.radios.cache_clear()
+        terrain._tiles.cache_clear()
         shutil.rmtree(tmp, ignore_errors=True)
 
     passed = sum(1 for _, c, _ in RESULTS if c)
