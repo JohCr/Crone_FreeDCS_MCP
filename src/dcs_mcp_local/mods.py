@@ -207,7 +207,7 @@ local ok_main, err_main = pcall(function()
   local function wstype_arr(w)
     if type(w) == 'table' then
       local a, b, c, d = num(w[1]), num(w[2]), num(w[3]), num(w[4])
-      if a and b and c and d then return {a, b, c, d} end
+      if a and b and c and d and a > 0 then return {a, b, c, d} end
     end
     return nil
   end
@@ -278,7 +278,7 @@ local ok_main, err_main = pcall(function()
     local how, count = nil, 0
     local ok, err = pcall(function()
       local entries, weapons, W = {}, {}, nil
-      local ws_ac = {planes = {}, helicopters = {}}
+      local ws_ac = {planes = {}, helicopters = {}, weapons = {}}
       local D
       D, how = find_db()
       if D then
@@ -317,6 +317,20 @@ local ok_main, err_main = pcall(function()
         end
       end
       if not how then error('unit database not reachable yet') end
+      if type(W) == 'table' then
+        for clsid, w in pairs(W) do
+          if type(clsid) == 'string' and type(w) == 'table' then
+            local ws = wstype_arr(w.wsTypeOfWeapon) or wstype_arr(w.wsType) or wstype_arr(w.attribute)
+            if ws then
+              ws_ac.weapons[clsid] = ws
+              local dn = str(w.displayName) or str(w.DisplayName) or str(w.Name) or str(w.name)
+              if dn and dn ~= '' and ws_ac.weapons[dn] == nil then
+                ws_ac.weapons[dn] = ws
+              end
+            end
+          end
+        end
+      end
       count = #entries
       local mods = {}
       for _, sub in ipairs({'aircraft', 'tech'}) do
@@ -569,8 +583,8 @@ def unknown_types_in_mission(mission_table: dict[str, Any]) -> dict[str, tuple[s
 
 
 def exported_wstypes() -> dict[str, dict[str, list[int]]]:
-    """Warehouse wsType arrays for planes/helicopters exported by the DCS hook, if available."""
-    out: dict[str, dict[str, list[int]]] = {"planes": {}, "helicopters": {}}
+    """Warehouse wsType arrays for planes/helicopters/weapons exported by the DCS hook, if available."""
+    out: dict[str, dict[str, list[int]]] = {"planes": {}, "helicopters": {}, "weapons": {}}
     try:
         data = load_export()
     except Exception:  # noqa: BLE001
@@ -579,15 +593,25 @@ def exported_wstypes() -> dict[str, dict[str, list[int]]]:
         return out
     ws = data.get("warehouse_wstypes")
     if isinstance(ws, dict):
-        for cat in ("planes", "helicopters"):
+        for cat in ("planes", "helicopters", "weapons"):
             if isinstance(ws.get(cat), dict):
                 for k, v in ws[cat].items():
                     if isinstance(v, list) and len(v) == 4:
-                        out[cat][str(k)] = [int(x) for x in v]
+                        try:
+                            vals = [int(x) for x in v]
+                        except (TypeError, ValueError):
+                            continue
+                        if all(x >= 0 for x in vals) and vals[0] > 0:
+                            out[cat][str(k)] = vals
     for u in data.get("units") or []:
         tid, cat, w = u.get("id"), u.get("category"), u.get("ws_type")
         if tid and cat in ("plane", "helicopter") and isinstance(w, list) and len(w) == 4:
-            out[cat + "s"].setdefault(str(tid), [int(x) for x in w])
+            try:
+                vals = [int(x) for x in w]
+            except (TypeError, ValueError):
+                continue
+            if all(x >= 0 for x in vals) and vals[0] > 0:
+                out[cat + "s"].setdefault(str(tid), vals)
     return out
 
 
