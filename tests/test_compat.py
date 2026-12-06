@@ -484,12 +484,43 @@ ok("defaults roundtrip loses zero keys", len(lost_def) == 0, lost_def)
 
 
 # --------------------------------------------------------------------------- #
-# 4) Unsupported theatre (Iraq) gives clear error
+# 4) Extra terrains (Iraq, MarianaIslandsWWII) & genuinely unknown theatre error
 # --------------------------------------------------------------------------- #
+from dcs_mcp_local.core import to_point as _to_point  # noqa: E402
+
+theaters = session.list_theaters()
+ok("list_theaters includes Iraq and MarianaIslandsWWII",
+   "Iraq" in theaters and "MarianaIslandsWWII" in theaters, theaters)
+
 iraq_miz = _build_miz("compat_iraq.miz", mutate=lambda m: m.__setitem__("theatre", "Iraq"))
-ok("Iraq raises clear error naming map and supported maps",
-   raises(session.open_miz, iraq_miz, contains="Iraq")
-   and raises(session.open_miz, iraq_miz, contains="Supported maps:"))
+r_i = session.open_miz(iraq_miz)
+mid_i = r_i["mission_id"]
+m_i = mission(mid_i)
+baghdad = _to_point(m_i, {"lat": 33.257089, "lon": 44.223899})
+ok("Iraq opens & projects Baghdad datum accurately",
+   m_i.terrain.miz_theatre_name == "Iraq" and abs(baghdad.x) < 1.0 and abs(baghdad.y) < 1.0,
+   (baghdad.x, baghdad.y))
+iraq_saved = str(OUT / "compat_iraq_saved.miz")
+session.save_miz(mid_i, path=iraq_saved)
+session.close_miz(mid_i)
+orig_i = read_miz_tables(iraq_miz)["mission"]
+saved_i = read_miz_tables(iraq_saved)["mission"]
+ok("Iraq roundtrip keeps theatre and loses zero keys",
+   saved_i.get("theatre") == "Iraq" and len(_missing(orig_i, saved_i, "mission")) == 0,
+   saved_i.get("theatre"))
+
+mw_miz = _build_miz("compat_marianas_wwii.miz", mutate=lambda m: m.__setitem__("theatre", "MarianaIslandsWWII"))
+r_mw = session.open_miz(mw_miz)
+mw_saved = str(OUT / "compat_marianas_wwii_saved.miz")
+session.save_miz(r_mw["mission_id"], path=mw_saved)
+session.close_miz(r_mw["mission_id"])
+ok("MarianaIslandsWWII opens and roundtrips theatre",
+   read_miz_tables(mw_saved)["mission"].get("theatre") == "MarianaIslandsWWII")
+
+atlantis_miz = _build_miz("compat_atlantis.miz", mutate=lambda m: m.__setitem__("theatre", "Atlantis"))
+ok("Unknown map (Atlantis) raises clear error naming map and supported maps",
+   raises(session.open_miz, atlantis_miz, contains="Atlantis")
+   and raises(session.open_miz, atlantis_miz, contains="Supported maps:"))
 
 failed = [r for r in RESULTS if not r[1]]
 print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} ok")

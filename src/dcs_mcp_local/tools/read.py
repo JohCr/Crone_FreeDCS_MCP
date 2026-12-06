@@ -70,12 +70,14 @@ def list_groups(mission_id: str, coalition: str | None = None, category: str | N
 
 @mcp.tool()
 def get_group(mission_id: str, group_name: str) -> dict[str, Any]:
-    """One group in full: units, task, radio, waypoints."""
+    """One group in full: units, task, radio, waypoints, triggered actions."""
+    from .triggers import _triggered_action_dicts
     m = mission(mission_id)
     s, c, cat, g = find_group(m, group_name)
     d = group_dict(s, c, cat, g, full=True)
     if hasattr(g, "points"):
         d["route"] = get_route(mission_id, group_name)
+    d["triggered_actions"] = _triggered_action_dicts(g)
     return d
 
 
@@ -182,20 +184,131 @@ def list_unit_types(category: str, contains: str | None = None, flyable_only: bo
     return out
 
 
+def _atc_mhz_from_pydcs(atc) -> dict[str, float] | None:
+    if atc is None:
+        return None
+    out: dict[str, float] = {}
+    for k, v in vars(atc).items():
+        if hasattr(v, "mhz"):
+            out[k] = round(v.mhz, 3)
+        elif k.endswith("_hz") and isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+            out[k[:-3]] = round(float(v) / 1e6, 3)
+    return out or None
+
+
+def _radios_fallback_map(theater: str) -> dict[str, dict[str, float]]:
+    """Index ed_data.radios entries by lowercased airfield id prefix / name -> MHz band map."""
+    by_key: dict[str, dict[str, float]] = {}
+    for r in ed_data.radios(theater):
+        if not isinstance(r, dict):
+            continue
+        freqs: dict[str, float] = {}
+        raw_freq = r.get("frequency")
+        items = raw_freq.values() if isinstance(raw_freq, dict) else (raw_freq if isinstance(raw_freq, list) else [raw_freq])
+        for item in items:
+            hz = None
+            if isinstance(item, (list, tuple)) and len(item) >= 2 and isinstance(item[1], (int, float)):
+                hz = float(item[1])
+            elif isinstance(item, dict):
+                v = item.get("freq", item.get("frequency"))
+                if isinstance(v, (int, float)):
+                    hz = float(v)
+            elif isinstance(item, (int, float)) and not isinstance(item, bool):
+                hz = float(item)
+            if not hz or hz <= 0:
+                continue
+            mhz = round(hz / 1e6, 3)
+            if hz < 30_000_000:
+                freqs.setdefault("hf", mhz)
+            elif hz < 100_000_000:
+                freqs.setdefault("vhf_low", mhz)
+            elif hz < 200_000_000:
+                freqs.setdefault("vhf_high", mhz)
+            else:
+                freqs.setdefault("uhf", mhz)
+        if not freqs:
+            continue
+        for k in (r.get("radioId"), r.get("displayName"), r.get("name")):
+            if isinstance(k, str) and k:
+                by_key[k.lower()] = freqs
+        if r.get("airdromeId") is not None:
+            by_key[f"aid:{r['airdromeId']}"] = freqs
+    return by_key
+
+
+def _match_airfield_radios(a, by_key: dict[str, dict[str, float]]) -> dict[str, float] | None:
+    if not by_key:
+        return None
+    if f"aid:{a.id}" in by_key:
+        return dict(by_key[f"aid:{a.id}"])
+    if a.name.lower() in by_key:
+        return dict(by_key[a.name.lower()])
+    prefix = f"airfield{a.id}_"
+    for k, freqs in by_key.items():
+        if k == f"airfield{a.id}" or k.startswith(prefix) or a.name.lower() in k:
+            return dict(freqs)
+    return None
+
+
 @mcp.tool()
 def list_airfields(mission_id: str, contains: str | None = None) -> list[dict[str, Any]]:
-    """Airfields of the map with coalition, runways, parking spot count, TACAN and ATC frequencies."""
+    """Airfields of the map with coalition, runways, parking spot count, TACAN, ATC frequencies and ILS beacons."""
     m = mission(mission_id)
+    th = m.terrain.__class__.__name__
+    all_beacons = ed_data.beacons(th)
+    ils_beacons = []
+    for b in all_beacons:
+        if not isinstance(b, dict):
+            continue
+        t = str(b.get("type", "")).replace("BEACON_TYPE_", "")
+        if "ils" not in t.lower():
+            continue
+        geo = b.get("positionGeo") or {}
+        b_pt = None
+        if geo.get("latitude") is not None and geo.get("longitude") is not None:
+            try:
+                b_pt = to_point(m, {"lat": geo["latitude"], "lon": geo["longitude"]})
+            except Exception:
+                b_pt = None
+        ils_beacons.append((b, t, b_pt))
+    radio_map = _radios_fallback_map(th)
     out = []
     for a in m.terrain.airport_list():
         if contains and contains.lower() not in a.name.lower():
             continue
-        atc = getattr(a, "atc_radio", None)
+        atc_mhz = _atc_mhz_from_pydcs(getattr(a, "atc_radio", None))
+        if atc_mhz is None:
+            atc_mhz = _match_airfield_radios(a, radio_map)
+        runway_beacon_ids = {
+            rb.id for r in a.runways for app in (r.main, r.opposite) for rb in getattr(app, "beacons", [])
+            if getattr(rb, "id", None)
+        }
+        matched_ils = []
+        for b, t, b_pt in ils_beacons:
+            bid = b.get("beaconId")
+            b_aid = b.get("airdromeId")
+            b_name = str(b.get("display_name", ""))
+            hit = (
+                (bid and bid in runway_beacon_ids)
+                or (b_aid is not None and int(b_aid) == a.id)
+                or (a.name.lower() in b_name.lower())
+                or (b_pt is not None and b_pt.distance_to_point(a.position) <= 6000)
+            )
+            if hit:
+                matched_ils.append({
+                    "name": b_name,
+                    "type": t,
+                    "callsign": b.get("callsign"),
+                    "channel": b.get("channel"),
+                    "frequency_mhz": round(b["frequency"] / 1e6, 3) if b.get("frequency") else None,
+                    "direction_deg": round(float(b["direction"]), 1) if b.get("direction") is not None else None,
+                })
         out.append({
             "id": a.id, "name": a.name, **point_out(a.position), "coalition": a.coalition,
             "runways": [r.name for r in a.runways], "parking_spots": len(a.parking_slots),
             "tacan": a.tacan,
-            "atc_mhz": {k: round(v.mhz, 3) for k, v in vars(atc).items() if hasattr(v, "mhz")} if atc else None,
+            "atc_mhz": atc_mhz,
+            "ils": matched_ils,
         })
     return out
 
@@ -323,17 +436,27 @@ def list_helipads(mission_id: str, coalition: str | None = None) -> list[dict[st
 
 
 @mcp.tool()
-def list_tacan_beacons(mission_id: str, contains: str | None = None) -> list[dict[str, Any]]:
+def list_tacan_beacons(mission_id: str, contains: str | None = None,
+                       beacon_type: str | None = None) -> list[dict[str, Any]]:
     """Beacons of the map (TACAN, VOR, NDB, ILS) from the DCS installation."""
     m = mission(mission_id)
     out = []
     for b in ed_data.beacons(m.terrain.__class__.__name__):
         t = str(b.get("type", "")).replace("BEACON_TYPE_", "")
+        if beacon_type and beacon_type.lower() not in t.lower():
+            continue
         name = b.get("display_name", "")
         if contains and contains.lower() not in f"{name} {b.get('callsign')} {t}".lower():
             continue
         geo = b.get("positionGeo") or {}
-        out.append({"name": name, "type": t, "callsign": b.get("callsign"), "channel": b.get("channel"),
-                    "frequency_mhz": round(b["frequency"] / 1e6, 3) if b.get("frequency") else None,
-                    "lat": geo.get("latitude"), "lon": geo.get("longitude")})
+        out.append({
+            "name": name,
+            "type": t,
+            "callsign": b.get("callsign"),
+            "channel": b.get("channel"),
+            "frequency_mhz": round(b["frequency"] / 1e6, 3) if b.get("frequency") else None,
+            "direction_deg": round(float(b["direction"]), 1) if b.get("direction") is not None else None,
+            "lat": geo.get("latitude"),
+            "lon": geo.get("longitude"),
+        })
     return out

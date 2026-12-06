@@ -8,10 +8,10 @@ from pathlib import Path
 from typing import Any
 
 from dcs.forcedoptions import ForcedOptions
-from dcs.weather import CloudPreset, Weather, Wind
+from dcs.weather import CloudPreset, Halo, Weather, Wind
 
 from .. import ed_data
-from ..core import jsonable, mcp, mission, session, touch, unit_type
+from ..core import jsonable, mcp, mission, point_out, session, to_point, touch, unit_type
 from .read import _airport
 
 
@@ -45,6 +45,34 @@ def set_start_time(mission_id: str, start: str) -> dict[str, str]:
 
 
 def _weather_dict(w: Weather) -> dict[str, Any]:
+    fog2 = w.unknown_values.get("fog2")
+    keyframes: list[dict[str, int]] = []
+    if isinstance(fog2, dict) and fog2.get("mode") == 2:
+        fog_mode = "auto"
+    elif isinstance(fog2, dict) and fog2.get("mode") == 4:
+        fog_mode = "manual"
+        manual = fog2.get("manual")
+        if isinstance(manual, dict):
+            for k in sorted(manual, key=lambda x: int(x) if str(x).isdigit() else 0):
+                kf = manual[k]
+                if isinstance(kf, dict):
+                    keyframes.append({
+                        "time_s": int(kf.get("time", 0)),
+                        "thickness_m": int(kf.get("thickness", 0)),
+                        "visibility_m": int(kf.get("visibility", 0)),
+                    })
+        elif isinstance(manual, list):
+            for kf in manual:
+                if isinstance(kf, dict):
+                    keyframes.append({
+                        "time_s": int(kf.get("time", 0)),
+                        "thickness_m": int(kf.get("thickness", 0)),
+                        "visibility_m": int(kf.get("visibility", 0)),
+                    })
+    elif w.enable_fog:
+        fog_mode = "legacy"
+    else:
+        fog_mode = "off"
     return {
         "name": w.name, "temperature_c": w.season_temperature, "qnh_mmhg": w.qnh,
         "wind": {"ground": w.wind_at_ground.dict(), "2000m": w.wind_at_2000.dict(), "8000m": w.wind_at_8000.dict()},
@@ -52,9 +80,21 @@ def _weather_dict(w: Weather) -> dict[str, Any]:
         "clouds": {"preset": getattr(w.clouds_preset, "name", None), "base_m": w.clouds_base,
                    "thickness_m": w.clouds_thickness, "density": w.clouds_density,
                    "precipitation": w.clouds_iprecptns.name},
-        "fog": {"enabled": w.enable_fog, "thickness_m": w.fog_thickness, "visibility_m": w.fog_visibility},
+        "fog": {"enabled": w.enable_fog, "mode": fog_mode, "thickness_m": w.fog_thickness,
+                "visibility_m": w.fog_visibility, "keyframes": keyframes},
+        "halo": {"preset": str(w.halo.preset),
+                 "crystals": str(w.halo.crystals) if w.halo.crystals is not None else None},
         "dust": {"enabled": w.enable_dust, "density": w.dust_density},
     }
+
+
+def _resolve_enum(enum_cls, value: str, label: str):
+    low = value.strip().lower()
+    for member in enum_cls:
+        if member.name.lower() == low or str(member.value).lower() == low:
+            return member
+    opts = sorted({str(m.value) for m in enum_cls})
+    raise ValueError(f"Unknown {label} '{value}'. Allowed: {opts}")
 
 
 @mcp.tool()
@@ -73,31 +113,79 @@ def set_weather(mission_id: str, preset: str | None = None, temperature_c: float
                 cloud_thickness_m: int | None = None, cloud_density: int | None = None,
                 precipitation: str | None = None, fog: bool | None = None, fog_thickness_m: int | None = None,
                 fog_visibility_m: int | None = None, dust: bool | None = None,
-                dust_density: int | None = None) -> dict[str, Any]:
+                dust_density: int | None = None, fog_mode: str | None = None,
+                fog_keyframes: list[dict] | None = None, halo_preset: str | None = None,
+                halo_crystals: str | None = None, wind_convention: str = "dcs") -> dict[str, Any]:
     """Set the weather. preset = Mission Editor preset (list_weather_presets), then individual values.
 
-    Wind as {"speed": m/s, "dir": degrees (from)}. precipitation: None_, Rain, Thunderstorm.
-    cloud_preset e.g. 'Preset4' (dynamic clouds), then cloud_base_m within the allowed range.
+    Wind as {"speed": m/s, "dir": degrees}; wind_convention='dcs' means blowing TO (default),
+    'metar' means blowing FROM (automatically adds 180 deg). precipitation: None_, Rain, Thunderstorm.
+    cloud_preset e.g. 'Preset4'; if cloud_base_m is omitted, base auto-clamps into the preset range.
+    DCS 2.9+ options: fog_mode ('off'|'auto'|'manual'|'legacy'), fog_keyframes=[{time_s, thickness_m, visibility_m}],
+    halo_preset ('off'|'auto'|'AtmoHighClouds'|'VolumetricOnly'|'HighClouds'|'CirrusOnly') & halo_crystals.
     """
-    m = touch(mission_id)
+    conv = wind_convention.lower().strip()
+    if conv not in ("dcs", "metar"):
+        raise ValueError(f"Unknown wind_convention '{wind_convention}'; use 'dcs' or 'metar'.")
+    parsed_fog_mode = fog_mode.lower().strip() if fog_mode is not None else None
+    if fog_keyframes is not None and parsed_fog_mode is None:
+        parsed_fog_mode = "manual"
+    if parsed_fog_mode is not None and parsed_fog_mode not in ("off", "auto", "manual", "legacy"):
+        raise ValueError(f"Unknown fog_mode '{fog_mode}'; use 'off', 'auto', 'manual', or 'legacy'.")
+    parsed_kfs: list[dict[str, int]] | None = None
+    if fog_keyframes is not None:
+        if not fog_keyframes:
+            raise ValueError("fog_keyframes must contain at least one keyframe.")
+        parsed_kfs = []
+        for idx, kf in enumerate(fog_keyframes):
+            t_s = kf.get("time_s", kf.get("time", 0))
+            thk = kf.get("thickness_m", kf.get("thickness", 200))
+            vis = kf.get("visibility_m", kf.get("visibility", 1000))
+            if t_s < 0 or not (0 <= thk <= 5000) or not (0 <= vis <= 100000):
+                raise ValueError(f"fog_keyframes[{idx}] out of range (time>=0, 0<=thickness<=5000, 0<=visibility<=100000): {kf}")
+            parsed_kfs.append({"time_s": int(t_s), "thickness_m": int(thk), "visibility_m": int(vis)})
+        parsed_kfs.sort(key=lambda x: x["time_s"])
+    resolved_halo_preset = _resolve_enum(Halo.Preset, halo_preset, "halo_preset") if halo_preset is not None else None
+    resolved_halo_crystals = _resolve_enum(Halo.Crystals, halo_crystals, "halo_crystals") if halo_crystals is not None else None
+    cp_obj = CloudPreset.by_name(cloud_preset) if cloud_preset else None
+    p_data = ed_data.weather_preset(preset) if preset else None
+    precip_val = Weather.Preceptions[precipitation] if precipitation else None
+
+    m = mission(mission_id)
     w = m.weather
-    if preset:
-        p = ed_data.weather_preset(preset)
-        wind = p.get("wind", {})
+    # Pre-validate cloud_base_m when explicitly supplied
+    if cp_obj is not None and cloud_base_m is not None:
+        cp_obj.validate_base(cloud_base_m)
+    # Pre-validate halo combination
+    if resolved_halo_preset is not None or resolved_halo_crystals is not None:
+        hp = resolved_halo_preset if resolved_halo_preset is not None else w.halo.preset
+        if hp in (Halo.Preset.Off, Halo.Preset.Auto):
+            hc = None
+        elif resolved_halo_crystals is not None:
+            hc = resolved_halo_crystals
+        else:
+            hc = w.halo.crystals if w.halo.crystals is not None else Halo.Crystals.AllKinds
+        Halo(hp, hc).validate_halo()
+
+    touch(mission_id)
+    s = session(mission_id)
+    orig_w = s.original.get("mission", {}).get("weather") if isinstance(getattr(s, "original", None), dict) else None
+    if p_data:
+        wind = p_data.get("wind", {})
         for key, attr in (("atGround", "wind_at_ground"), ("at2000", "wind_at_2000"), ("at8000", "wind_at_8000")):
             if key in wind:
                 setattr(w, attr, Wind(wind[key].get("dir", 0), wind[key].get("speed", 0)))
-        w.turbulence_at_ground = p.get("groundTurbulence", w.turbulence_at_ground)
-        w.season_temperature = p.get("season", {}).get("temperature", w.season_temperature)
-        w.qnh = p.get("qnh", w.qnh)
-        w.visibility_distance = p.get("visibility", {}).get("distance", w.visibility_distance)
-        c = p.get("clouds", {})
+        w.turbulence_at_ground = p_data.get("groundTurbulence", w.turbulence_at_ground)
+        w.season_temperature = p_data.get("season", {}).get("temperature", w.season_temperature)
+        w.qnh = p_data.get("qnh", w.qnh)
+        w.visibility_distance = p_data.get("visibility", {}).get("distance", w.visibility_distance)
+        c = p_data.get("clouds", {})
         w.clouds_base, w.clouds_thickness = c.get("base", w.clouds_base), c.get("thickness", w.clouds_thickness)
         w.clouds_density = c.get("density", w.clouds_density)
         w.clouds_iprecptns = Weather.Preceptions(c.get("iprecptns", 0))
         w.clouds_preset = CloudPreset.by_name(c["preset"]) if c.get("preset") else None
-        w.enable_fog = p.get("enable_fog", False)
-        w.name = p.get("name", preset)
+        w.enable_fog = p_data.get("enable_fog", False)
+        w.name = p_data.get("name", preset)
     for attr, val in (("season_temperature", temperature_c), ("qnh", qnh_mmhg),
                       ("turbulence_at_ground", turbulence), ("visibility_distance", visibility_m),
                       ("clouds_base", cloud_base_m), ("clouds_thickness", cloud_thickness_m),
@@ -107,12 +195,53 @@ def set_weather(mission_id: str, preset: str | None = None, temperature_c: float
             setattr(w, attr, val)
     for attr, val in (("wind_at_ground", wind_ground), ("wind_at_2000", wind_2000), ("wind_at_8000", wind_8000)):
         if val is not None:
-            setattr(w, attr, Wind(val.get("dir", 0), val.get("speed", 0)))
-    if cloud_preset:
-        w.clouds_preset = CloudPreset.by_name(cloud_preset)
+            d_deg = float(val.get("dir", 0))
+            if conv == "metar":
+                d_deg = (d_deg + 180.0) % 360.0
+            setattr(w, attr, Wind(d_deg, val.get("speed", 0)))
+    if cp_obj is not None:
+        w.clouds_preset = cp_obj
+        if cloud_base_m is None:
+            w.clouds_base = max(cp_obj.min_base, min(cp_obj.max_base, w.clouds_base))
         w.clouds_preset.validate_base(w.clouds_base)
-    if precipitation:
-        w.clouds_iprecptns = Weather.Preceptions[precipitation]
+    if precip_val is not None:
+        w.clouds_iprecptns = precip_val
+    if parsed_fog_mode == "off":
+        w.enable_fog = False
+        w.unknown_values.pop("fog2", None)
+        if isinstance(orig_w, dict):
+            orig_w.pop("fog2", None)
+    elif parsed_fog_mode == "auto":
+        w.enable_fog = False
+        w.unknown_values["fog2"] = {"mode": 2}
+        if isinstance(orig_w, dict) and isinstance(orig_w.get("fog2"), dict):
+            orig_w["fog2"].pop("manual", None)
+    elif parsed_fog_mode == "manual":
+        w.enable_fog = False
+        if parsed_kfs is not None:
+            manual = {i: {"time": kf["time_s"], "thickness": kf["thickness_m"], "visibility": kf["visibility_m"]}
+                      for i, kf in enumerate(parsed_kfs, 1)}
+        else:
+            thk = int(fog_thickness_m if fog_thickness_m is not None else (w.fog_thickness or 200))
+            vis = int(fog_visibility_m if fog_visibility_m is not None else (w.fog_visibility or 1000))
+            manual = {1: {"time": 0, "thickness": thk, "visibility": vis}}
+        w.unknown_values["fog2"] = {"mode": 4, "manual": manual}
+    elif parsed_fog_mode == "legacy":
+        if fog is None:
+            w.enable_fog = True
+        w.unknown_values.pop("fog2", None)
+        if isinstance(orig_w, dict):
+            orig_w.pop("fog2", None)
+    if resolved_halo_preset is not None or resolved_halo_crystals is not None:
+        hp = resolved_halo_preset if resolved_halo_preset is not None else w.halo.preset
+        if hp in (Halo.Preset.Off, Halo.Preset.Auto):
+            hc = None
+        elif resolved_halo_crystals is not None:
+            hc = resolved_halo_crystals
+        else:
+            hc = w.halo.crystals if w.halo.crystals is not None else Halo.Crystals.AllKinds
+        w.halo = Halo(hp, hc)
+        w.halo.validate_halo()
     return _weather_dict(w)
 
 
@@ -639,12 +768,66 @@ def add_resource(mission_id: str, file_path: str) -> dict[str, str]:
     return {"resource_key": key.key, "file": os.path.basename(file_path)}
 
 
+def _resource_references(m, resource_key: str) -> list[str]:
+    refs: list[str] = []
+
+    def _has_key(obj: Any) -> bool:
+        if isinstance(obj, str):
+            return obj == resource_key
+        if isinstance(obj, dict):
+            return any(_has_key(v) for v in obj.values())
+        if isinstance(obj, (list, tuple)):
+            return any(_has_key(v) for v in obj)
+        return False
+
+    for ti, tr in enumerate(m.triggerrules.triggers):
+        for act in tr.actions:
+            rk = getattr(act, "file_res_key", None)
+            if (rk is not None and getattr(rk, "key", str(rk)) == resource_key) or (
+                hasattr(act, "dict") and _has_key(act.dict())
+            ):
+                refs.append(f"trigger {ti} ('{tr.comment}')")
+    if getattr(m, "init_script_file", None) is not None:
+        ik = getattr(m.init_script_file, "key", m.init_script_file)
+        if ik == resource_key:
+            refs.append("initScriptFile")
+    for side, pics in (("blue", m.pictureFileNameB), ("red", m.pictureFileNameR), ("neutral", m.pictureFileNameN)):
+        for p in pics:
+            if getattr(p, "key", p) == resource_key:
+                refs.append(f"briefing picture ({side})")
+    return refs
+
+
 @mcp.tool()
-def remove_resource(mission_id: str, resource_key: str) -> dict[str, str]:
-    """Remove an embedded file by resource key (validate does not report references to it)."""
-    m = touch(mission_id)
+def remove_resource(mission_id: str, resource_key: str, force: bool = False) -> dict[str, Any]:
+    """Remove an embedded file by resource key; refuses if still referenced unless force=True."""
+    m = mission(mission_id)
     files = m.map_resource.files.get("DEFAULT", {})
     if resource_key not in files:
         raise ValueError(f"'{resource_key}' not found: {list(files)}")
+    refs = _resource_references(m, resource_key)
+    if refs and not force:
+        raise ValueError(f"Resource '{resource_key}' is still referenced by: {refs}. Pass force=True to remove anyway.")
+    touch(mission_id)
     del files[resource_key]
-    return {"removed": resource_key}
+    out: dict[str, Any] = {"removed": resource_key}
+    if refs:
+        out["broken_references"] = refs
+    return out
+
+
+@mcp.tool()
+def set_bullseye(mission_id: str, coalition: str, position: dict) -> dict[str, Any]:
+    """Move a coalition's bullseye (blue, red, neutrals) to position ({"lat":..,"lon":..} or {"x":..,"y":..})."""
+    from dcs import coalition as _dcoal
+    side = {"neutral": "neutrals"}.get(coalition.lower().strip(), coalition.lower().strip())
+    m = mission(mission_id)
+    if side not in ("blue", "red", "neutrals"):
+        raise ValueError(f"Unknown coalition '{coalition}': ['blue', 'red', 'neutrals']")
+    pt = to_point(m, position)
+    touch(mission_id)
+    if side not in m.coalition:
+        m.coalition[side] = _dcoal.Coalition(side, {"x": pt.x, "y": pt.y})
+    else:
+        m.coalition[side].bullseye = {"x": pt.x, "y": pt.y}
+    return {"coalition": side, **point_out(pt)}

@@ -38,15 +38,23 @@ def list_theaters() -> list[str]:
 
 
 @mcp.tool()
-def new_miz(terrain: str) -> dict[str, Any]:
+def new_miz(terrain: str, coalitions: str = "pydcs") -> dict[str, Any]:
     """Create a new empty mission on a map, e.g. 'Caucasus', 'Syria', 'PersianGulf'.
 
-    Everything else stays at the editor default: no groups, no briefing, no triggers.
+    coalitions: 'pydcs' (default) keeps pydcs' standard blue/red/neutral countries;
+    'me_default' applies your DCS Mission Editor default_coalitions.lua when present.
     """
+    mode = coalitions.lower().strip()
+    if mode not in ("pydcs", "me_default"):
+        raise ValueError(f"Unknown coalitions mode '{coalitions}'; use 'pydcs' or 'me_default'.")
     cls = terrain_class(terrain)
     m = dcs.Mission(cls())
     mid = new_session(m, None, dirty=True)
-    return {"mission_id": mid, "theater": cls.__name__, **summarize_mission(mid)}
+    res: dict[str, Any] = {"mission_id": mid, "theater": cls.__name__, **summarize_mission(mid)}
+    if mode == "me_default":
+        from .groups import apply_default_coalitions
+        res["coalitions"] = apply_default_coalitions(mid)
+    return res
 
 
 @mcp.tool()
@@ -100,7 +108,7 @@ def _dangling_reason(item: Any, unit_ids: set[int], group_ids: set[int], zone_id
                     return f"missing unit {v}"
                 if k in ("group", "group_id") and isinstance(v, int) and not isinstance(v, bool) and v not in group_ids:
                     return f"missing group {v}"
-                if k == "ai_task":
+                if k in ("ai_task", "set_ai_task"):
                     gid = v[0] if isinstance(v, (list, tuple)) and v else (v.get(1) if isinstance(v, dict) else None)
                     if isinstance(gid, int) and not isinstance(gid, bool) and gid not in group_ids:
                         return f"missing group {gid}"

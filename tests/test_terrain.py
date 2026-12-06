@@ -69,5 +69,33 @@ try:
 except ValueError as e:
     wet = "on water" in str(e)
 ok("ewr refused on water (tile surface)", wet)
+
+import numpy as np  # noqa: E402
+srtm_dir = tmp / "srtm"
+srtm_dir.mkdir(exist_ok=True)
+n_hgt = 1201
+hgt = np.empty((n_hgt, n_hgt), dtype=">i2")
+for r_idx in range(n_hgt):
+    hgt[r_idx, :] = 100 + (r_idx // 10)
+hgt[600, 600] = -32768  # void pixel right at 42.5N, 42.5E
+(srtm_dir / "N42E042.hgt").write_bytes(hgt.tobytes())
+srtm_res = terrain.import_srtm_hgt(
+    "Caucasus",
+    str(srtm_dir),
+    center={"lat": 42.5, "lon": 42.5},
+    radius_km=8.0,
+    step_m=200.0,
+    name="Caucasus_srtm_test",
+)
+srtm_sample = terrain.sample_terrain({"lat": 42.5, "lon": 42.5}, mission_id=mid)
+ok(
+    "import_srtm_hgt SRTM3 + void handling",
+    srtm_res["hgt_files"] == 1
+    and srtm_res["coverage_pct"] == 100.0
+    and srtm_sample["available"]
+    and 155 <= srtm_sample["elevation_m"] <= 165
+    and any(t["file"] == "Caucasus_srtm_test.npz" for t in terrain.list_terrain_tiles()),
+    (srtm_res, srtm_sample),
+)
 print(f"{sum(checks)}/{len(checks)} ok")
 sys.exit(0 if all(checks) else 1)

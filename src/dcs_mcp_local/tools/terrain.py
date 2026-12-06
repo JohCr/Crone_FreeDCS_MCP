@@ -632,3 +632,165 @@ def list_terrain_tiles() -> list[dict[str, Any]]:
                     "size_km": [round((t.nx - 1) * t.step / 1000, 1), round((t.ny - 1) * t.step / 1000, 1)],
                     "has_scenery": t.sc is not None})
     return out
+
+
+_HGT_RE = None
+
+
+@mcp.tool()
+def import_srtm_hgt(
+    theater: str,
+    hgt_paths: list[str] | str,
+    center: dict | None = None,
+    radius_km: float = 50.0,
+    step_m: float = 100.0,
+    name: str | None = None,
+) -> dict[str, Any]:
+    """Import offline NASA SRTM .hgt (1" SRTM1 or 3" SRTM3) tiles into the local terrain cache.
+
+    No DCS export required. Uses pyproj (via the theater's DCS projection) for heights and
+    global-land-mask (~1 km resolution) for land/water surface classification.
+    hgt_paths may be one .hgt file, a folder containing .hgt files, or a list of .hgt paths.
+    """
+    import os
+    import re
+    from global_land_mask import globe
+
+    if step_m <= 0:
+        raise ValueError("step_m must be > 0.")
+    if center is not None and radius_km <= 0:
+        raise ValueError("radius_km must be > 0.")
+
+    raw_paths = [hgt_paths] if isinstance(hgt_paths, str) else list(hgt_paths)
+    if not raw_paths:
+        raise ValueError("Give at least one .hgt file or directory.")
+
+    resolved_files: list[Path] = []
+    for rp in raw_paths:
+        p = Path(os.path.abspath(os.path.expandvars(os.path.expanduser(rp))))
+        if p.is_dir():
+            hits = sorted(f for f in p.iterdir() if f.is_file() and f.suffix.lower() == ".hgt")
+            if not hits:
+                raise ValueError(f"No .hgt files found in '{p}'.")
+            resolved_files.extend(hits)
+        elif p.is_file():
+            resolved_files.append(p)
+        else:
+            raise ValueError(f"Path '{p}' does not exist.")
+
+    pat = re.compile(r"^([NS])(\d{2})([EW])(\d{3})\.hgt$", re.IGNORECASE)
+    tiles_meta: list[tuple[int, int, int, np.ndarray]] = []
+    for p in resolved_files:
+        m_name = pat.match(p.name)
+        if not m_name:
+            raise ValueError(f"Unexpected SRTM filename '{p.name}'; expected e.g. 'N42E042.hgt' or 'S51W058.hgt'.")
+        ns, lat_s, ew, lon_s = m_name.groups()
+        lat0 = int(lat_s) * (1 if ns.upper() == "N" else -1)
+        lon0 = int(lon_s) * (1 if ew.upper() == "E" else -1)
+        size = p.stat().st_size
+        if size == 1201 * 1201 * 2:
+            n_dim = 1201
+        elif size == 3601 * 3601 * 2:
+            n_dim = 3601
+        else:
+            raise ValueError(f"'{p.name}' has byte size {size}; expected SRTM3 (1201x1201) or SRTM1 (3601x3601).")
+        arr = np.fromfile(p, dtype=">i2").reshape((n_dim, n_dim))
+        tiles_meta.append((lat0, lon0, n_dim, arr))
+
+    cls = terrain_class(theater)
+    t_obj = cls()
+    if center is not None:
+        c = to_point(t_obj, center)
+        x0 = c.x - radius_km * 1000.0
+        y0 = c.y - radius_km * 1000.0
+        nx = ny = int(2.0 * radius_km * 1000.0 / step_m) + 1
+    else:
+        sample_lats: list[float] = []
+        sample_lons: list[float] = []
+        for lat0, lon0, _n, _arr in tiles_meta:
+            for dlat in (0.0, 0.5, 1.0):
+                for dlon in (0.0, 0.5, 1.0):
+                    sample_lats.append(lat0 + dlat)
+                    sample_lons.append(lon0 + dlon)
+        cx, cy = t_obj._ll_to_point_transformer.transform(np.array(sample_lats), np.array(sample_lons))
+        x0 = float(np.min(cx))
+        y0 = float(np.min(cy))
+        nx = int(math.floor((float(np.max(cx)) - x0) / step_m)) + 1
+        ny = int(math.floor((float(np.max(cy)) - y0) / step_m)) + 1
+
+    if nx <= 1 or ny <= 1:
+        raise ValueError(f"Grid too small ({nx}x{ny}); check radius_km and step_m.")
+    if nx * ny > 25_000_000:
+        raise ValueError(f"Grid {nx}x{ny} ({nx * ny} samples) exceeds 25M limit; increase step_m or set a smaller radius_km.")
+
+    xs = x0 + np.arange(nx, dtype=np.float64) * float(step_m)
+    ys = y0 + np.arange(ny, dtype=np.float64) * float(step_m)
+    X, Y = np.meshgrid(xs, ys, indexing="ij")
+    lats, lons = t_obj._point_to_ll_transformer.transform(X, Y)
+    lons_norm = ((lons + 180.0) % 360.0) - 180.0
+    land = globe.is_land(lats, lons_norm)
+    surface = np.where(land, np.uint8(1), np.uint8(3))
+
+    height = np.zeros((nx, ny), dtype=np.int16)
+    covered = np.zeros((nx, ny), dtype=bool)
+    for lat0, lon0, n_dim, arr in tiles_meta:
+        in_tile = (~covered) & (lats >= lat0) & (lats <= lat0 + 1.0) & (lons >= lon0) & (lons <= lon0 + 1.0)
+        if not np.any(in_tile):
+            continue
+        sub_lats = lats[in_tile]
+        sub_lons = lons[in_tile]
+        r_f = (lat0 + 1.0 - sub_lats) * (n_dim - 1)
+        c_f = (sub_lons - lon0) * (n_dim - 1)
+        r0 = np.clip(np.floor(r_f).astype(np.intp), 0, n_dim - 2)
+        c0 = np.clip(np.floor(c_f).astype(np.intp), 0, n_dim - 2)
+        dr = np.clip(r_f - r0, 0.0, 1.0)
+        dc = np.clip(c_f - c0, 0.0, 1.0)
+
+        h00 = arr[r0, c0].astype(np.float64)
+        h10 = arr[r0 + 1, c0].astype(np.float64)
+        h01 = arr[r0, c0 + 1].astype(np.float64)
+        h11 = arr[r0 + 1, c0 + 1].astype(np.float64)
+        w00 = (1.0 - dr) * (1.0 - dc)
+        w10 = dr * (1.0 - dc)
+        w01 = (1.0 - dr) * dc
+        w11 = dr * dc
+
+        wsum = (
+            np.where(h00 != -32768, w00, 0.0)
+            + np.where(h10 != -32768, w10, 0.0)
+            + np.where(h01 != -32768, w01, 0.0)
+            + np.where(h11 != -32768, w11, 0.0)
+        )
+        hsum = (
+            np.where(h00 != -32768, w00 * h00, 0.0)
+            + np.where(h10 != -32768, w10 * h10, 0.0)
+            + np.where(h01 != -32768, w01 * h01, 0.0)
+            + np.where(h11 != -32768, w11 * h11, 0.0)
+        )
+        valid = wsum > 0.0
+        vals = np.zeros_like(wsum, dtype=np.int16)
+        vals[valid] = np.round(hsum[valid] / wsum[valid]).astype(np.int16)
+
+        h_out = np.zeros_like(vals)
+        h_out[valid] = vals[valid]
+        height[in_tile] = np.where(valid, h_out, height[in_tile])
+        cov_sub = covered[in_tile]
+        cov_sub[valid] = True
+        covered[in_tile] = cov_sub
+
+    tile_name = name or f"{cls.__name__}_srtm_{int(x0)}_{int(y0)}_{int(step_m)}"
+    if not tile_name.startswith(cls.__name__):
+        tile_name = f"{cls.__name__}_{tile_name}"
+    target = _tile_dir() / f"{tile_name}.npz"
+    np.savez_compressed(target, x0=float(x0), y0=float(y0), step=float(step_m), height=height, surface=surface)
+    _tiles.cache_clear()
+    return {
+        "tile": str(target),
+        "theater": cls.__name__,
+        "grid": [nx, ny],
+        "step_m": float(step_m),
+        "hgt_files": len(tiles_meta),
+        "coverage_pct": round(100.0 * float(covered.mean()), 1),
+        "min_m": int(height.min()),
+        "max_m": int(height.max()),
+    }

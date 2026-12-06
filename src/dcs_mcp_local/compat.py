@@ -10,13 +10,16 @@ write the same Lua call into `trig` that the Mission Editor wrote, and unknown c
 from __future__ import annotations
 
 import copy
+import datetime
 import re
 from typing import Any
 
 import dcs
-from dcs import action, condition, countries
+from dcs import action, condition, countries, mapping
 from dcs.country import Country
 from dcs.lua.serialize import dumps
+from dcs.terrain.marianaislands.marianaislands import MarianaIslands, PARAMETERS as _MARIANA_PARAMS
+from dcs.terrain.terrain import MapView, Terrain, TransverseMercator
 
 # Temp-copy-only key: normalized_copy stores the original Lua call of an unknown predicate here.
 CALL_KEY = "__dcs_mcp_call"
@@ -108,11 +111,53 @@ class _PassThroughMap(dict):
         raise KeyError(key)
 
 
+class Iraq(Terrain):
+    center = {"lat": 33.257089, "long": 44.223899}
+    temperature = [
+        (4, 16), (6, 19), (10, 24), (16, 31), (21, 37), (25, 42),
+        (27, 45), (27, 45), (23, 41), (17, 34), (10, 25), (6, 18),
+    ]
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Iraq",
+            TransverseMercator(
+                central_meridian=45,
+                false_easting=72290.0,
+                false_northing=-3680057.0,
+                scale_factor=0.9996,
+            ),
+            bounds=mapping.Rectangle(600000, -650000, -600000, 600000, self),
+            map_view_default=MapView(mapping.Point(0, 0, self), self, 1000000),
+            utc_offset=datetime.timezone(datetime.timedelta(hours=3)),
+        )
+
+
+class MarianaIslandsWWII(Terrain):
+    center = dict(MarianaIslands.center)
+    temperature = list(MarianaIslands.temperature)
+
+    def __init__(self) -> None:
+        super().__init__(
+            "MarianaIslandsWWII",
+            _MARIANA_PARAMS,
+            bounds=mapping.Rectangle(1000 * 10000, -1000 * 1000, -300 * 1000, 500 * 1000, self),
+            map_view_default=MapView(mapping.Point(76432, 48051, self), self, 1000000),
+            utc_offset=datetime.timezone(datetime.timedelta(hours=10)),
+        )
+
+
+EXTRA_TERRAINS: dict[str, type[Terrain]] = {
+    "Iraq": Iraq,
+    "MarianaIslandsWWII": MarianaIslandsWWII,
+}
+
 _PATCHED_FORCED_OPTIONS = False
+_PATCHED_EXTRA_TERRAINS = False
 
 
 def install() -> None:
-    global _PATCHED_FORCED_OPTIONS
+    global _PATCHED_FORCED_OPTIONS, _PATCHED_EXTRA_TERRAINS
     if not isinstance(action.actions_map, _PassThroughMap):
         action.actions_map = _PassThroughMap(action.actions_map, PassThroughAction)
     if not isinstance(condition.condition_map, _PassThroughMap):
@@ -145,6 +190,36 @@ def install() -> None:
         ForcedOptions.load_from_dict = _load_from_dict  # type: ignore[method-assign]
         ForcedOptions.dict = _dict  # type: ignore[method-assign]
         _PATCHED_FORCED_OPTIONS = True
+    if not _PATCHED_EXTRA_TERRAINS:
+        from dcs import mission as _dmis, terrain as _dter
+
+        for tname, tcls in EXTRA_TERRAINS.items():
+            setattr(_dter, tname, tcls)
+
+        orig_load_file = _dmis.Mission.load_file
+
+        def _load_file_with_extra_terrains(self, filename: str, bypass_triggers: bool = False):
+            orig_loads = _dmis.lua.loads
+            orig_caucasus = _dter.Caucasus
+
+            def _wrapped_loads(data: str):
+                res = orig_loads(data)
+                if isinstance(res, dict) and isinstance(res.get("mission"), dict):
+                    th = res["mission"].get("theatre")
+                    if isinstance(th, str) and th in EXTRA_TERRAINS:
+                        res["mission"]["theatre"] = "Caucasus"
+                        _dter.Caucasus = EXTRA_TERRAINS[th]  # type: ignore[misc]
+                return res
+
+            _dmis.lua.loads = _wrapped_loads
+            try:
+                return orig_load_file(self, filename, bypass_triggers=bypass_triggers)
+            finally:
+                _dmis.lua.loads = orig_loads
+                _dter.Caucasus = orig_caucasus
+
+        _dmis.Mission.load_file = _load_file_with_extra_terrains  # type: ignore[method-assign]
+        _PATCHED_EXTRA_TERRAINS = True
 
 
 # --------------------------------------------------------------------------- #
@@ -308,9 +383,9 @@ def register_unknown_countries(mission: dict) -> list[dict[str, Any]]:
 # --------------------------------------------------------------------------- #
 def check_theatre(mission: dict) -> None:
     theatre = mission.get("theatre")
-    # theatre names pydcs 1.0.0's Mission.load_dict accepts
+    # theatre names pydcs 1.0.0's Mission.load_dict accepts plus EXTRA_TERRAINS registered in compat
     known = {"Caucasus", "Nevada", "Normandy", "PersianGulf", "TheChannel", "Syria", "MarianaIslands",
-             "Falklands", "SinaiMap", "GermanyCW", "Kola", "Afghanistan"}
+             "Falklands", "SinaiMap", "GermanyCW", "Kola", "Afghanistan"} | set(EXTRA_TERRAINS)
     if isinstance(theatre, str) and theatre not in known:
         raise ValueError(
             f"This mission is on the map '{theatre}', which pydcs {getattr(dcs, '__version__', '1.0.0')} "

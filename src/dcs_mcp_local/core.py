@@ -92,9 +92,10 @@ def terrain_class(name: str) -> type[Terrain]:
     key = name.lower().replace(" ", "").replace("_", "")
     if key in classes:
         return classes[key]
-    aliases = {"sinai": "sinaimap", "marianas": "marianaislands", "channel": "thechannel",
-               "persian": "persiangulf", "gulf": "persiangulf", "germany": "germanycoldwar",
-               "germanycw": "germanycoldwar", "falkland": "falklands", "normandy2": "normandy"}
+    aliases = {"sinai": "sinaimap", "marianas": "marianaislands", "marianaswwii": "marianaislandswwii",
+               "channel": "thechannel", "persian": "persiangulf", "gulf": "persiangulf",
+               "germany": "germanycoldwar", "germanycw": "germanycoldwar", "falkland": "falklands",
+               "normandy2": "normandy"}
     if key in aliases and aliases[key] in classes:
         return classes[aliases[key]]
     raise ValueError(f"Unknown terrain '{name}'. Known: {sorted(c.__name__ for c in classes.values())}")
