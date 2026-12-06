@@ -129,6 +129,7 @@ def _wp_dict(i: int, p) -> dict[str, Any]:
          "speed_kmh": round(getattr(p, "speed", 0) * 3.6, 1),
          "type": getattr(p, "type", None), "action": getattr(getattr(p, "action", None), "value", None),
          "eta_s": getattr(p, "ETA", None), "eta_locked": getattr(p, "ETA_locked", None),
+         "speed_locked": getattr(p, "speed_locked", None),
          "airdrome_id": getattr(p, "airdrome_id", None), "helipad_id": getattr(p, "helipad_id", None),
          "link_unit": getattr(p, "link_unit", None)}
     tasks = []

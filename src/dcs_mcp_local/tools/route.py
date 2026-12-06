@@ -386,6 +386,18 @@ def modify_waypoint(mission_id: str, group_name: str, index: int, position: dict
                       ("speed_locked", speed_locked)):
         if val is not None:
             setattr(p, attr, val)
+    if speed_locked is None and bool(getattr(p, "ETA_locked", False)):
+        norm_idx = index if index >= 0 else len(g.points) + index
+        anchors = [i for i, pt in enumerate(g.points) if bool(getattr(pt, "ETA_locked", False))]
+        pos = anchors.index(norm_idx)
+        if pos > 0:
+            prev_a = anchors[pos - 1]
+            if all(bool(getattr(g.points[k], "speed_locked", True)) for k in range(prev_a + 1, norm_idx + 1)):
+                p.speed_locked = False
+        if pos + 1 < len(anchors):
+            next_b = anchors[pos + 1]
+            if all(bool(getattr(g.points[k], "speed_locked", True)) for k in range(norm_idx + 1, next_b + 1)):
+                g.points[next_b].speed_locked = False
     res = get_route(mission_id, group_name)[index]
     if alt_adv:
         res["altitude_advisories"] = [alt_adv]

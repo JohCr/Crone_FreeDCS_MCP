@@ -290,6 +290,25 @@ def _checks(m, slope_threshold_deg: float = 10.0) -> tuple[list[dict], list[dict
                              f"Ground group {g.name} route leg {wi - 1}->{wi} crosses water.",
                              group=str(g.name), waypoint=wi, **point_out(pt))
                         break
+        if cat in ("vehicle", "ship") and len(g.points) > 1:
+            eta_locked = [bool(getattr(p, "ETA_locked", False)) for p in g.points]
+            spd_locked = [bool(getattr(p, "speed_locked", True)) for p in g.points]
+            anchors = [i for i, el in enumerate(eta_locked) if el]
+            label = "Ship" if cat == "ship" else "Ground group"
+            if not anchors:
+                err("waypoint_lock_invalid", f"{label} {g.name}: no waypoint has ETA_locked=True.",
+                    group=str(g.name), **point_out(g.points[0].position))
+            else:
+                for i in range(len(g.points)):
+                    if not eta_locked[i] and not spd_locked[i] and not (anchors[0] < i < anchors[-1]):
+                        err("waypoint_lock_invalid",
+                            f"{label} {g.name} WP{i}: both ETA and speed unlocked without bounding ETA locks.",
+                            group=str(g.name), waypoint=i, **point_out(g.points[i].position))
+                for a, b in zip(anchors, anchors[1:]):
+                    if all(spd_locked[k] for k in range(a + 1, b + 1)):
+                        err("waypoint_lock_invalid",
+                            f"{label} {g.name} WP{a}->WP{b}: both endpoints ETA-locked while all intervening speeds are locked.",
+                            group=str(g.name), waypoint=b, **point_out(g.points[b].position))
 
     # Groups far outside the map
     for side, c, cat, g in groups:
