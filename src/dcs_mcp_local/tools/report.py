@@ -174,9 +174,53 @@ def _scripts(m) -> list[tuple[str, str]]:
     return out
 
 
-def _checks(m) -> tuple[list[dict], list[dict]]:
+_SERVICE_SETS: dict[str, set[str]] = {
+    "fuel": {"M978 HEMTT Tanker", "ATZ-10", "ATZ-5", "ATZ-60_Maz", "FARP Fuel Depot", "TACPON", "ATMZ-5"},
+    "rearm": {"M 818", "Ural-375", "Ural-4320-31", "Ural-4320T", "KAMAZ Truck", "GAZ-66", "GAZ-3308",
+              "ZIL-131 KUNG", "ZIL-135", "Bedford_MWD", "Blitz_36-6700A", "FARP Ammo Dump Coating", "SetkaKP"},
+    "repair": {"M 818", "Ural-375", "Ural-4320-31", "Ural-4320T", "KAMAZ Truck", "GAZ-66", "GAZ-3308",
+               "FARP Tent", "FARP CP Blindage"},
+    "atc": {"Hummer", "M1025 HMMWV", "SKP-11", "FARP CP Blindage", "M1043 HMMWV Armament", "UAZ-469", "Tigr_233036"},
+    "power": {"M 818", "APA-5D", "APA-80", "FARP CP Blindage", "GPU_APA-5D", "GPU_APA-80"},
+}
+
+
+def _unit_services(utype: str) -> list[str]:
+    tlow = str(utype).lower()
+    svcs: list[str] = []
+    for svc, names in _SERVICE_SETS.items():
+        if utype in names:
+            svcs.append(svc)
+            continue
+        if svc == "fuel" and any(k in tlow for k in ("fuel", "tanker", "atz")):
+            svcs.append(svc)
+        elif svc == "rearm" and "ammo" in tlow:
+            svcs.append(svc)
+        elif svc == "power" and ("apa-" in tlow or "gpu" in tlow):
+            svcs.append(svc)
+        elif svc == "atc" and ("skp-11" in tlow or "cp blindage" in tlow):
+            svcs.append(svc)
+    return svcs
+
+
+def _valid_wstype(ws: Any) -> bool:
+    if isinstance(ws, (list, tuple)) and len(ws) == 4:
+        vals = list(ws)
+    elif isinstance(ws, dict) and len(ws) == 4 and all((k in ws or str(k) in ws) for k in (1, 2, 3, 4)):
+        vals = [ws.get(k, ws.get(str(k))) for k in (1, 2, 3, 4)]
+    else:
+        return False
+    return all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in vals) and vals[0] > 0
+
+
+def _checks(m, slope_threshold_deg: float = 10.0) -> tuple[list[dict], list[dict], dict[str, Any]]:
+    from dcs.mapping import Point
+    from . import loadouts
+    from .groups import _is_amphibious
+
     errors: list[dict] = []
     warnings: list[dict] = []
+    farp_services: list[dict[str, Any]] = []
     th = m.terrain.__class__.__name__
 
     def err(check, msg, **kw):
@@ -203,7 +247,7 @@ def _checks(m) -> tuple[list[dict], list[dict]]:
     unit_ids = {u.id for *_r, g in groups for u in g.units}
     zone_ids = {z.id for z in m.triggers.zones()}
 
-    # Placement: ground units/statics not in water, ships not on land
+    # Placement: ground units/statics not in water, ships not on land, vehicle slopes, ground route water
     for side, c, cat, g in groups:
         for u in g.units[:8]:
             if cat in ("vehicle", "static", "ship"):
@@ -213,18 +257,36 @@ def _checks(m) -> tuple[list[dict], list[dict]]:
                 elif cat in ("vehicle", "static") and s["is_water"] and "FARP" not in u.type:
                     warn("unit_in_water", f"{u.name} ({u.type}) is in water according to {s['source']}.",
                          group=str(g.name), **point_out(u.position))
+                elif cat == "vehicle" and s.get("available") and (s.get("slope_deg") or 0) > slope_threshold_deg:
+                    warn("vehicle_steep_slope",
+                         f"{u.name} ({u.type}) is on a {s['slope_deg']:.1f}° slope (limit {slope_threshold_deg:g}°).",
+                         group=str(g.name), slope_deg=round(s["slope_deg"], 1), **point_out(u.position))
             if cat in ("plane", "helicopter") and g.points and g.points[0].type == "Turning Point":
                 s = sample(th, u.position)
                 if s.get("available") and u.alt < s["elevation_m"] + 50:
                     err("air_start_below_terrain", f"{u.name} starts at {u.alt} m, terrain is {s['elevation_m']} m.",
-                        group=str(g.name))
+                        group=str(g.name), **point_out(u.position))
+        if cat == "vehicle" and len(g.points) > 1 and not all(_is_amphibious(u.type) or u.type == "Train" for u in g.units):
+            for wi in range(1, len(g.points)):
+                p0, p1 = g.points[wi - 1].position, g.points[wi].position
+                dist = p0.distance_to_point(p1)
+                steps = min(20, max(1, int(dist / 500)))
+                for st in range(1, steps + 1):
+                    frac = st / steps
+                    pt = Point(p0.x + (p1.x - p0.x) * frac, p0.y + (p1.y - p0.y) * frac, m.terrain)
+                    if sample(th, pt)["is_water"]:
+                        warn("ground_route_water",
+                             f"Ground group {g.name} route leg {wi - 1}->{wi} crosses water.",
+                             group=str(g.name), waypoint=wi, **point_out(pt))
+                        break
 
     # Groups far outside the map
     for side, c, cat, g in groups:
         km = max((_off_map_km(m, u.position) for u in g.units), default=0)
         if km > OFF_MAP_KM:
+            pos_kw = point_out(g.units[0].position) if g.units else {}
             warn("group_off_map", f"Group {g.name} is about {km:.0f} km outside the {th} map area (pydcs bounds "
-                                  f"joined with the airfields; limit {OFF_MAP_KM} km).", group=str(g.name))
+                                  f"joined with the airfields; limit {OFF_MAP_KM} km).", group=str(g.name), **pos_kw)
 
     # Liveries that are not installed
     for side, c, cat, g in groups:
@@ -284,6 +346,8 @@ def _checks(m) -> tuple[list[dict], list[dict]]:
     # Flights
     tacans: dict[tuple, list[str]] = defaultdict(list)
     freqs: dict[float, list[str]] = defaultdict(list)
+    _LAND_TYPES = ("Land", "LandReFuAr", "LandingReFuAr")
+    _REQ_SITE_TYPES = ("TakeOff", "TakeOffParking", "TakeOffParkingHot", "Land", "LandReFuAr", "LandingReFuAr")
     for side, c, cat, g in groups:
         if cat not in ("plane", "helicopter"):
             continue
@@ -298,7 +362,28 @@ def _checks(m) -> tuple[list[dict], list[dict]]:
                       "CAP", "Intercept", "Fighter Sweep", "Escort") and not any(u.pylons for u in g.units) \
                 and not human:
             warn("unarmed_combat_flight", f"AI flight {g.name} ({g.task}) is unarmed.")
-        for p in g.points:
+        if not human and len(g.points) > 1 and str(getattr(g.points[0], "type", "")).startswith("TakeOff") \
+                and not any(getattr(p, "type", "") in _LAND_TYPES for p in g.points):
+            warn("no_landing_waypoint", f"AI flight {g.name} takes off from ground without a landing waypoint.",
+                 group=str(g.name), **point_out(g.points[-1].position))
+
+        # Waypoint tasks, links, airdrome_id, and human AGL clearance (Check 25)
+        for wi, p in enumerate(g.points):
+            ptype = str(getattr(p, "type", ""))
+            if ptype in _REQ_SITE_TYPES and not getattr(p, "airdrome_id", None) \
+                    and not getattr(p, "helipad_id", None) and not getattr(p, "link_unit", None):
+                err("missing_airdrome_id", f"Flight {g.name} WP{wi} ({ptype}) is missing airdrome/helipad reference.",
+                    group=str(g.name), waypoint=wi, **point_out(p.position))
+            if human and wi > 0 and ptype not in _LAND_TYPES \
+                    and not getattr(p, "airdrome_id", None) and not getattr(p, "helipad_id", None):
+                s = sample(th, p.position)
+                if s.get("available"):
+                    at_str = str(getattr(p, "alt_type", "BARO")).upper()
+                    clearance = float(p.alt) if at_str == "RADIO" else float(p.alt) - s["elevation_m"]
+                    if clearance < 50.0:
+                        err("human_waypoint_above_terrain",
+                            f"{g.name} WP{wi} is {clearance:.0f} m above terrain ({s['elevation_m']:.0f} m).",
+                            group=str(g.name), waypoint=wi, **point_out(p.position))
             for t in p.tasks:
                 td = t.dict()
                 prm = td.get("params", {})
@@ -318,14 +403,71 @@ def _checks(m) -> tuple[list[dict], list[dict]]:
             if getattr(p, "link_unit", None) and p.link_unit not in unit_ids:
                 warn("waypoint_missing_unit", f"Waypoint of {g.name} is linked to unit {p.link_unit}, "
                                               f"which is missing.")
+
+        # Checks 16 / 16b / 16c: ED waypoint ETA & speed lock constraints
+        eta_locked = [bool(getattr(p, "ETA_locked", False)) for p in g.points]
+        spd_locked = [bool(getattr(p, "speed_locked", True)) for p in g.points]
+        anchors = [i for i, el in enumerate(eta_locked) if el]
+        if not anchors:
+            err("waypoint_lock_invalid", f"Flight {g.name}: no waypoint has ETA_locked=True.",
+                group=str(g.name), **point_out(g.points[0].position))
+        else:
+            for i in range(len(g.points)):
+                if not eta_locked[i] and not spd_locked[i]:
+                    if not (anchors[0] < i < anchors[-1]):
+                        err("waypoint_lock_invalid",
+                            f"Flight {g.name} WP{i}: both ETA and speed unlocked without bounding ETA locks.",
+                            group=str(g.name), waypoint=i, **point_out(g.points[i].position))
+            max_kmh = _num(getattr(u0.unit_type, "max_speed", None))
+            max_mps = (max_kmh / 3.6) if (max_kmh and max_kmh > 0) else None
+            for i in range(1, len(g.points)):
+                spd = _num(getattr(g.points[i], "speed", None))
+                if spd_locked[i] and max_mps and spd is not None and spd > max_mps * 1.01:
+                    warn("waypoint_speed_above_max",
+                         f"Flight {g.name} WP{i}: {spd * 3.6:.0f} km/h exceeds {u0.type} max_speed ({max_kmh:.0f} km/h).",
+                         group=str(g.name), waypoint=i, **point_out(g.points[i].position))
+            for a, b in zip(anchors, anchors[1:]):
+                if all(spd_locked[k] for k in range(a + 1, b + 1)):
+                    err("waypoint_lock_invalid",
+                        f"Flight {g.name} WP{a}->WP{b}: both endpoints ETA-locked while all intervening speeds are locked.",
+                        group=str(g.name), waypoint=b, **point_out(g.points[b].position))
+                eta_a = _num(getattr(g.points[a], "ETA", None)) or 0.0
+                eta_b = _num(getattr(g.points[b], "ETA", None)) or 0.0
+                dt = eta_b - eta_a
+                legs = [(k, g.points[k - 1].position.distance_to_point(g.points[k].position))
+                        for k in range(a + 1, b + 1)]
+                sum_dist = sum(d for _, d in legs)
+                if dt < 0 or (dt <= 0 and sum_dist > 1.0):
+                    err("waypoint_eta_unreachable",
+                        f"Flight {g.name} WP{a}->WP{b}: ETA decreases/zero ({eta_a:.1f}s -> {eta_b:.1f}s) over {sum_dist / 1000:.1f} km.",
+                        group=str(g.name), waypoint=b, **point_out(g.points[b].position))
+                elif dt > 0:
+                    locked_t = 0.0
+                    unlocked_dist = 0.0
+                    for k, d in legs:
+                        if spd_locked[k]:
+                            sp = _num(getattr(g.points[k], "speed", None)) or 0.0
+                            locked_t += d / max(sp, 0.1)
+                        else:
+                            unlocked_dist += d
+                    if locked_t > dt + 1.0:
+                        err("waypoint_eta_unreachable",
+                            f"Flight {g.name} WP{a}->WP{b}: locked legs need {locked_t:.0f}s > {dt:.0f}s window.",
+                            group=str(g.name), waypoint=b, **point_out(g.points[b].position))
+                    elif max_mps and unlocked_dist > 0 and (dt - locked_t) > 0:
+                        req_mps = unlocked_dist / (dt - locked_t)
+                        if req_mps > max_mps * 1.01:
+                            warn("waypoint_speed_above_max",
+                                 f"Flight {g.name} WP{a}->WP{b}: ETA requires {req_mps * 3.6:.0f} km/h > {u0.type} max_speed ({max_kmh:.0f} km/h).",
+                                 group=str(g.name), waypoint=b, **point_out(g.points[b].position))
+
         if g.task in ("Refueling", "AWACS"):
             freqs[g.frequency].append(str(g.name))
-        if human and getattr(g, "frequency", None):
-            rf = getattr(u0.unit_type, "radio_frequency", None)
-            if not g.frequency or g.frequency <= 0:
-                err("invalid_frequency", f"Client flight {g.name} has no valid frequency.")
-            elif rf and g.frequency > 400:
-                err("invalid_frequency", f"Client flight {g.name}: {g.frequency} MHz is too high.")
+        if human and getattr(g, "frequency", None) is not None:
+            if not loadouts.is_freq_valid_for_airframe(u0.unit_type, g.frequency):
+                err("invalid_frequency",
+                    f"Client flight {g.name} ({u0.type}): {g.frequency} MHz is not valid for this airframe's radios.",
+                    group=str(g.name), **point_out(g.points[0].position))
     for key, names in tacans.items():
         if len(names) > 1:
             warn("tacan_clash", f"TACAN {key[0]}{key[1]} used by several flights: {names}")
@@ -346,44 +488,127 @@ def _checks(m) -> tuple[list[dict], list[dict]]:
         warn("no_boom_tanker", f"Boom aircraft {boom} have no boom tanker (KC-135, KC10Extender).")
 
     # Parking spots used twice
-    used: dict[tuple, list[str]] = defaultdict(list)
+    used: dict[tuple, list[tuple[str, Any]]] = defaultdict(list)
     for side, c, cat, g in groups:
         if cat in ("plane", "helicopter") and g.points and getattr(g.points[0], "airdrome_id", None):
             for u in g.units:
                 if u.parking is not None:
-                    used[(g.points[0].airdrome_id, u.parking)].append(str(u.name))
-    for (ap, slot), names in used.items():
-        if len(names) > 1:
-            err("parking_clash", f"Parking spot {slot} at airfield {ap} is used more than once: {names}")
+                    used[(g.points[0].airdrome_id, u.parking)].append((str(u.name), u.position))
+    for (ap, slot), un_pos in used.items():
+        if len(un_pos) > 1:
+            names = [n for n, _ in un_pos]
+            err("parking_clash", f"Parking spot {slot} at airfield {ap} is used more than once: {names}",
+                **point_out(un_pos[0][1]))
 
-    # FARP capacity
+    # FARP capacity and 150 m service radius audit
     farps = {}
+    farp_list = []
     for side, c, cat, g in groups:
         if cat == "static":
             for u in g.units:
-                if isinstance(u, dunit.BaseFARP):
-                    farps[u.id] = (str(u.name), _PADS.get(u.type, 4 if "FARP" == u.type else 1))
+                if isinstance(u, dunit.BaseFARP) or u.type in _PADS:
+                    farps[u.id] = (str(u.name), _PADS.get(u.type, 4 if u.type == "FARP" else 1), u.position)
+                    farp_list.append((side, str(g.name), u.id, str(u.name), u.position))
     at_farp: Counter = Counter()
     for side, c, cat, g in groups:
         if cat == "helicopter" and g.points and getattr(g.points[0], "helipad_id", None) in farps:
             at_farp[g.points[0].helipad_id] += len(g.units)
     for fid, n in at_farp.items():
-        name, pads = farps[fid]
+        name, pads, fpos = farps[fid]
         if n > pads:
-            err("farp_over_capacity", f"FARP {name} has {pads} pads but {n} aircraft.")
+            err("farp_over_capacity", f"FARP {name} has {pads} pads but {n} aircraft.",
+                group=name, **point_out(fpos))
+
+    if farp_list:
+        providers_by_side: dict[str, list[tuple[Any, list[str]]]] = defaultdict(list)
+        for side, _c, cat, g in groups:
+            if cat not in ("vehicle", "static"):
+                continue
+            for u in g.units:
+                if isinstance(u, dunit.BaseFARP) or u.type in _PADS:
+                    continue
+                svcs = _unit_services(u.type)
+                if svcs:
+                    providers_by_side[side].append((u, svcs))
+        farps_by_side: dict[str, list[tuple[str, str, int, str, Any]]] = defaultdict(list)
+        for item in farp_list:
+            farps_by_side[item[0]].append(item)
+
+        for f_side, f_gname, fid, f_uname, f_pos in farp_list:
+            side_provs = providers_by_side.get(f_side, [])
+            side_farps = farps_by_side[f_side]
+            for svc in ("fuel", "rearm", "repair", "atc", "power"):
+                in_150 = False
+                best_far = None
+                for pu, p_svcs in side_provs:
+                    if svc not in p_svcs:
+                        continue
+                    dist = f_pos.distance_to_point(pu.position)
+                    if dist <= 150.0:
+                        in_150 = True
+                        break
+                    if 150.0 < dist <= 500.0:
+                        nearest_fid = min(side_farps, key=lambda fp: fp[4].distance_to_point(pu.position))[2]
+                        if nearest_fid == fid:
+                            if best_far is None or dist < best_far[0]:
+                                best_far = (dist, pu)
+                if not in_150 and best_far is not None:
+                    bdist, bu = best_far
+                    rec = {
+                        "farp": f_gname, "unit": f_uname, "coalition": f_side,
+                        "service": svc, "provider": str(bu.name), "provider_type": str(bu.type),
+                        "distance_m": round(bdist, 1), "limit_m": 150.0, **point_out(f_pos),
+                    }
+                    farp_services.append(rec)
+                    warn("farp_service_out_of_range",
+                         f"FARP '{f_gname}': {svc} provider '{bu.name}' is {bdist:.0f} m away (DCS limit 150 m).",
+                         group=f_gname, service=svc, distance_m=round(bdist, 1), **point_out(f_pos))
+
+    # Warehouse wsType integrity on limited airports and unit warehouses
+    def _check_wh(label: str, wh: dict):
+        if not isinstance(wh, dict):
+            return
+        weapons = wh.get("weapons")
+        if isinstance(weapons, dict):
+            w_items = weapons.items()
+        elif isinstance(weapons, list):
+            w_items = enumerate(weapons)
+        else:
+            w_items = ()
+        for wk, item in w_items:
+            if isinstance(item, dict) and (not _valid_wstype(item.get("wsType"))):
+                err("warehouse_broken_wstype", f"Warehouse {label} weapon {wk} has invalid wsType {item.get('wsType')!r}.")
+        ac = wh.get("aircrafts") or {}
+        if isinstance(ac, dict):
+            for cat_k in ("planes", "helicopters"):
+                sub = ac.get(cat_k)
+                if isinstance(sub, dict):
+                    for ak, item in sub.items():
+                        if isinstance(item, dict) and "wsType" in item and not _valid_wstype(item.get("wsType")):
+                            err("warehouse_broken_wstype",
+                                f"Warehouse {label} {cat_k}.{ak} has invalid wsType {item.get('wsType')!r}.")
+
+    for ap in m.terrain.airport_list():
+        d = ap.dict()
+        if not (d.get("unlimitedMunitions") and d.get("unlimitedAircrafts") and d.get("unlimitedFuel")):
+            _check_wh(f"airport '{ap.name}'", d)
+    for uid, wh in ((getattr(m, "warehouses", None) and m.warehouses.warehouses) or {}).items():
+        _check_wh(f"unit {uid}", wh)
 
     # Triggers and goals: references
     def check_refs(where, items):
         for it in items:
             for k, v in _refs(it):
-                if k in ("unit",) and isinstance(v, int) and v not in unit_ids:
+                if k in ("unit",) and isinstance(v, int) and not isinstance(v, bool) and v not in unit_ids:
                     warn("trigger_missing_unit", f"{where}: {it.dict().get('predicate')} -> unit {v} missing.")
-                if k in ("group",) and isinstance(v, int) and v not in group_ids:
+                if k in ("group", "group_id") and isinstance(v, int) and not isinstance(v, bool) and v not in group_ids:
                     warn("trigger_missing_group", f"{where}: {it.dict().get('predicate')} -> group {v} missing.")
-                if k in ("zone",) and isinstance(v, int) and v not in zone_ids:
+                if k in ("zone", "zone_id") and isinstance(v, int) and not isinstance(v, bool) and v not in zone_ids:
                     warn("trigger_missing_zone", f"{where}: {it.dict().get('predicate')} -> zone {v} missing.")
     for i, t in enumerate(m.triggerrules.triggers):
         check_refs(f"Trigger {i} '{t.comment}'", list(t.rules) + list(t.actions))
+        if t.predicate != "triggerStart" and len(t.rules) == 0:
+            warn("trigger_no_conditions", f"Trigger {i} '{t.comment}' ({t.predicate}) has no conditions.")
         if t.rules and t.rules[-1].dict().get("predicate") == "or":
             warn("trigger_ends_with_or", f"Trigger {i} '{t.comment}' ends with OR.")
     for side, lst in m.goals.goals.items():
@@ -391,22 +616,21 @@ def _checks(m) -> tuple[list[dict], list[dict]]:
             check_refs(f"Goal {side}[{i}] '{gl.comment}'", gl.rules)
             if any(r.dict().get("predicate") == "or" for r in gl.rules):
                 warn("goal_with_or", f"Goal {side}[{i}] contains OR, which the editor cannot build.")
-    return errors, warnings
+    return errors, warnings, {"farp_services": farp_services}
 
 
 @mcp.tool()
-def validate(mission_id: str) -> dict[str, Any]:
-    """Quick check: duplicate names, ships on land, units in water, air starts below terrain,
-    groups more than 100 km off the map, liveries that are not installed, aircraft starting with an empty tank,
-    laser codes and fuze values in weapon settings, setting keys no loadout of the weapon uses,
-    Lua syntax of DO SCRIPT / DO SCRIPT FILE / init script (Lua 5.1, not run),
-    parking spots used twice, FARP capacity, client frequencies, TACAN/frequency clashes,
-    references in tasks/triggers/goals to missing groups, units, zones."""
+def validate(mission_id: str, slope_threshold_deg: float = 10.0) -> dict[str, Any]:
+    """Quick check: duplicate names, ships on land, units in water, vehicle slopes, ground routes over water,
+    air starts and human waypoints vs terrain, groups outside map, liveries, fuel, weapon settings,
+    Lua syntax (Lua 5.1), ED waypoint ETA/speed locks, parking clashes, FARP capacity & 150 m service audit,
+    per-aircraft radio bands, warehouse wsTypes, references in tasks/triggers/goals."""
     m = mission(mission_id)
-    errors, warnings = _checks(m)
+    errors, warnings, extras = _checks(m, slope_threshold_deg=slope_threshold_deg)
     groups = list(iter_groups(m))
-    return {"ok": not errors, "errors": errors, "warnings": warnings, "group_count": len(groups),
-            "unit_count": sum(len(g.units) for *_r, g in groups)}
+    return {"ok": not errors, "errors": errors, "warnings": warnings,
+            "farp_services": extras["farp_services"],
+            "group_count": len(groups), "unit_count": sum(len(g.units) for *_r, g in groups)}
 
 
 def _fuel(u) -> dict[str, Any] | None:
@@ -419,12 +643,14 @@ def _fuel(u) -> dict[str, Any] | None:
 
 
 @mcp.tool()
-def mission_report(mission_id: str) -> dict[str, Any]:
-    """Detailed report before saving: validate plus an overview per flight (start, role, weapons,
-    route, radio) and per side, so you can check whether the mission matches what was asked for."""
+def mission_report(mission_id: str, detail: str = "summary", slope_threshold_deg: float = 10.0) -> dict[str, Any]:
+    """Detailed report before saving: validate plus an overview per flight and per side.
+
+    detail='summary' (default) or 'full' (also includes decoded triggers and goals).
+    """
     from .read import get_route, summarize_mission
     m = mission(mission_id)
-    v = validate(mission_id)
+    v = validate(mission_id, slope_threshold_deg=slope_threshold_deg)
     flights = []
     for side, c, cat, g in iter_groups(m):
         if cat not in ("plane", "helicopter"):
@@ -442,5 +668,10 @@ def mission_report(mission_id: str) -> dict[str, Any]:
             "tasks": sorted({t["id"] for p in route for t in p["tasks"]}),
             "late_activation": g.late_activation, "uncontrolled": getattr(g, "uncontrolled", None),
         })
-    return {"verdict": "ok" if v["ok"] else "errors", **v, "summary": summarize_mission(mission_id),
-            "flights": flights}
+    out = {"verdict": "ok" if v["ok"] else "errors", **v, "summary": summarize_mission(mission_id),
+           "flights": flights}
+    if str(detail).lower() == "full":
+        from .triggers import list_goals, list_triggers
+        out["triggers"] = list_triggers(mission_id)
+        out["goals"] = list_goals(mission_id)
+    return out

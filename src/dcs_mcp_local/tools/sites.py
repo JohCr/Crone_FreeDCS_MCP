@@ -11,7 +11,7 @@ from dcs import unitgroup
 from dcs.point import PointAction
 
 from .. import ed_data
-from ..core import country, find_group, group_dict, mcp, to_point, touch, unique_group_name, unit_type
+from ..core import country, find_group, group_dict, mcp, session, to_point, touch, unique_group_name, unit_type
 from .groups import skill
 
 SITE_TEMPLATES = {
@@ -69,15 +69,24 @@ def _raise_terrain(res: dict[str, Any], what: str) -> None:
         raise ValueError(f"{what}: {'; '.join(problems)}. Move it (find_clear_spot) or pass terrain_check=False.")
 
 
-def clear_trees_at(m, center, radius_m: float, label: str) -> dict[str, Any]:
+def clear_trees_at(m, center, radius_m: float, label: str, *, session_obj=None,
+                   group_id: int | None = None) -> dict[str, Any]:
     """Zone over the site plus a trees-only RemoveSceneObjects action in one shared 'Tree clearing' trigger."""
     from dcs import action, triggers
-    z = m.triggers.add_triggerzone(center, radius_m, hidden=False, name=f"{label} tree clear")
+    existing = {zz.name for zz in m.triggers.zones()}
+    zname = f"{label} tree clear"
+    i = 2
+    while zname in existing:
+        zname = f"{label} tree clear #{i}"
+        i += 1
+    z = m.triggers.add_triggerzone(center, radius_m, hidden=False, name=zname)
     trig = next((t for t in m.triggerrules.triggers if t.comment == "Tree clearing"), None)
     if trig is None:
         trig = triggers.TriggerStart(comment="Tree clearing")
         m.triggerrules.triggers.append(trig)
     trig.add_action(action.RemoveSceneObjects(action.RemoveSceneObjectsMask.TREES_ONLY, z.id))
+    if session_obj is not None and group_id is not None:
+        session_obj.tree_clears[int(group_id)] = z.id
     return {"zone_name": z.name, "zone_id": z.id, "radius": round(radius_m),
             "trigger_index": m.triggerrules.triggers.index(trig)}
 
@@ -186,7 +195,8 @@ def _site(mission_id: str, kind: str, country_name: str, position: dict, heading
     if g._terrain is not None:
         d["terrain"] = g._terrain
     if clear_trees:
-        d["tree_clear"] = clear_trees_at(m, origin, max(d["footprint_m"] * 0.75, 100), str(g.name))
+        d["tree_clear"] = clear_trees_at(m, origin, max(d["footprint_m"] * 0.75, 100), str(g.name),
+                                         session_obj=session(mission_id), group_id=g.id)
     if getattr(g, "_missing_types", None):
         d["skipped_unknown_types"] = g._missing_types
     return d
@@ -256,7 +266,7 @@ def create_ewr(mission_id: str, country_name: str, position: dict, radar_type: s
         d["terrain"] = terrain
     if clear_trees:
         d["tree_clear"] = clear_trees_at(m, p, 100 if not with_guard else max(60 * spacing_factor, 100),
-                                         str(g.name))
+                                         str(g.name), session_obj=session(mission_id), group_id=g.id)
     return d
 
 
@@ -291,6 +301,7 @@ def create_farp(mission_id: str, country_name: str, position: dict, name: str | 
     g = m.farp(ctry, fname, p, frequency=frequency_mhz, modulation=0 if modulation.upper() == "AM" else 1,
                callsign_id=callsign_id, heading=heading_deg, farp_type=ftype)
     placed = []
+    placed_ids: list[int] = []
     for i, svc in enumerate(services or []):
         svc = svc.lower()
         if svc not in _SUPPORT_STATICS:
@@ -300,10 +311,14 @@ def create_farp(mission_id: str, country_name: str, position: dict, name: str | 
             vg = m.vehicle_group(ctry, unique_group_name(m, f"{fname} {svc}"),
                                  unit_type("vehicle", _SUPPORT[side][svc]), spot, heading=heading_deg)
             placed.append(str(vg.name))
+            placed_ids.append(vg.id)
         else:
             sg = m.static_group(ctry, unique_group_name(m, f"{fname} {svc}"),
                                 unit_type("static", _SUPPORT_STATICS[svc]), spot, heading=heading_deg)
             placed.append(str(sg.name))
+            placed_ids.append(sg.id)
+    if placed_ids:
+        session(mission_id).farp_supports[g.id] = placed_ids
     s, c, cat, gg = find_group(m, str(g.name))
     d = group_dict(s, c, cat, gg)
     d["support_groups"] = placed

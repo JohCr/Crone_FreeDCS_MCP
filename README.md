@@ -23,9 +23,10 @@ Crone_FreeDCS_MCP
    ├─ smoke_client.py   starts the server over stdio (like Claude does) and runs a full workflow
    ├─ roundtrip.py      opens real missions, saves copies, checks for lost keys
    ├─ test_terrain.py   terrain tools and SAM slope checks against a synthetic export
+   ├─ test_mods.py      runs the mod hook in Lua against a simulated DCS database, registers and uses the types
    ├─ test_features.py  FARP/carrier starts, parking spots, troop lift, SAM options, trains, validate checks
    ├─ test_compat.py    unknown countries, unknown trigger predicates, missing ME defaults, unsupported maps
-   └─ test_mods.py      runs the mod hook in Lua against a simulated DCS database, registers and uses the types
+   └─ test_parity.py    DCS 2.9/Extended F10 options, scenery/standalone terrain, payloads, radios, warehouses, ME group ops, attrition, checks, diagnostic overlay, drawings
 ```
 
 | Module | Tools (selection) |
@@ -36,15 +37,15 @@ Crone_FreeDCS_MCP
 | `groups` | add/move/clone/delete vehicles, ships, statics and units; trains; callsigns, liveries, transportable flag, ED templates, coalitions |
 | `sites` | `create_sa2/3/5/6/10/11_site`, `create_hawk/patriot/nasams/rapier_site`, `create_ewr`, `create_farp`; terrain check, spacing, launcher count, supply, guard, tree clearing |
 | `flights` | `create_*_flight_v2` (CAP, sweep, intercept, escort, strike, SEAD, anti-ship, AWACS, tanker, recon, AFAC …), `create_cas_flight`, `create_transport_flight`, `create_untasked_flight`, `make_troop_transport`; starts and landings at airfields, FARPs and carriers, chosen parking spots |
-| `route` | add, change, remove and enable waypoints and tasks |
-| `loadouts` | weapons, library loadouts, per-pylon payloads, radio presets, intra-flight frequency |
-| `triggers` | zones (circle and polygon), trigger rules with conditions and actions, goals |
-| `drawing` | every drawing type of the Mission Editor, clearing layers |
-| `mission` | briefing, start time, weather (ED presets), mission options, briefing pictures, kneeboards, resources |
-| `warehouses` | airfield warehouses: properties, stock, suppliers |
+| `route` | add, change, remove and enable waypoints and tasks (including airfield/FARP rebasing and ETA lock) |
+| `loadouts` | weapons, library loadouts, per-pylon payloads with settings/restrictions, radio presets, airframe-validated intra-flight frequency |
+| `triggers` | zones (circle and polygon), trigger rules with conditions and actions, goals and percentage-attrition counters |
+| `drawing` | every drawing type of the Mission Editor, named/hex/dict colors, fonts, index listing/removal, clearing layers |
+| `mission` | briefing, start time, weather (ED presets), mission options (incl. DCS 2.9 & Extended F10), briefing pictures, kneeboards, resources |
+| `warehouses` | airfield/FARP/ship warehouses: properties, flat/nested stock with `others_amount` & wsType resolution, suppliers |
 | `raw` | `get_raw_lua` / `set_raw_lua`, the escape hatch for everything else |
-| `terrain` | elevation, water, profile, line of sight, viewshed, land/road/clear-spot search, export pipeline |
-| `install` | installation report, setting the path, authoring guide, diagnostic mission |
+| `terrain` | elevation, water, profile, line of sight, viewshed, land/road/clear-spot search, scenery obstruction, export pipeline |
+| `install` | installation report, setting the path, authoring guide, F10 overlay & bisection diagnostic mission |
 | `mods` | `install_mod_export`, `mod_export_status`, `register_mod_types`, `list_mod_types`, `remove_mod_export` |
 | `report` | `validate`, `mission_report` (see section 5) |
 
@@ -54,6 +55,7 @@ pydcs does not model everything a .miz contains. That is why `open_miz` keeps th
 
 - It restores missing keys from the original, matched by IDs. `preserved_count` and `preserved` in the result show what was restored.
 - Unchanged trigger rules get lost fields such as `start_delay` back. Rules you changed stay as they are.
+- Dangling integer unit/group/zone references in triggers and goals are cleaned up automatically before saving (`repair_dangling=True`, reported in `repaired`), leaving unknown pass-through predicates untouched.
 - Zip entries pydcs does not write (kneeboards, scripts, pictures) are carried over.
 - It saves atomically through a temporary file.
 
@@ -95,6 +97,9 @@ uv run python tests\test_features.py
 ```powershell
 uv run python tests\test_compat.py
 ```
+```powershell
+uv run python tests\test_parity.py
+```
 
 Run these from the project folder. Test output goes to `tests\out\`, which git ignores.
 
@@ -108,6 +113,7 @@ Last results:
 - `test_mods`: 21/21.
 - `test_features`: 42/42.
 - `test_compat`: 26/26.
+- `test_parity`: 62/62.
 - `roundtrip`: 0 lost keys across 4 real missions.
 - Cross-check: the commercial dcs-mcp validates the test mission as `ok`.
 
@@ -132,15 +138,19 @@ This uses the EXE from the venv directly, so Claude Desktop does not need `uv` o
 
 ## 3. Generating terrain data (once per map)
 
-Without an export, the terrain tools can only roughly tell land from water (`global-land-mask`), and elevations are missing. To get real elevations and surface types from DCS itself:
+Without an export, the terrain tools can only roughly tell land from water (`global-land-mask`), and elevations are missing. To get real elevations, surface types and scenery counts from DCS itself:
 
-1. Generate an export mission with `build_terrain_export_miz` (map, center, `radius_km`).
+1. Generate an export mission with `build_terrain_export_miz` (map, center, `radius_km`; `include_scenery=True` exports structure density per cell).
 2. In `<DCS>\Scripts\MissionScripting.lua`, temporarily comment out the lines `sanitizeModule('io')` and `sanitizeModule('lfs')` with `--`.
 3. Start the mission in DCS and wait until the message "terrain export finished" appears. The data ends up in `Saved Games\DCS\dcs-mcp-local\terrain-export`.
 4. **Re-enable both lines in `MissionScripting.lua` right away.** While they are commented out, every mission, including downloaded ones, can read and write files. A DCS update also restores the file.
-5. Convert the data into tiles with `import_terrain_export`. They are stored in `%LOCALAPPDATA%\dcs-mcp-local\terrain`. `list_terrain_tiles` shows what is available.
+5. Convert the data into tiles with `import_terrain_export`. They are stored in `%LOCALAPPDATA%\dcs-mcp-local\terrain`. `list_terrain_tiles` shows what is available (including `has_scenery`).
 
-`check_los` and `viewshed` use bare terrain and earth curvature (4/3 radius). They do not account for buildings or trees, which is why `scenery_obstruction` reports "not available".
+Once imported, all terrain tools accept either an open `mission_id` or a standalone `theater=`:
+
+- `check_los` and `viewshed` support `a_height_ref`/`b_height_ref` (`AGL`/`MSL`), configurable refraction `k_factor` (default `4/3`), and per-azimuth `visible_segments`/`masked` in `viewshed`.
+- `scenery_obstruction` reports `clear`/`light`/`heavy` density when the tile includes exported scenery counts, and `find_clear_spot` filters by `max_level` and `footprint_m`.
+- `terrain_stats` returns `std`, `relief_m`, `water_fraction`, `highest_point` and `lowest_point`; `find_road_near` reports `road_cells_within_radius`.
 
 ## 4. Mod aircraft and other unknown unit types
 
@@ -169,7 +179,7 @@ After that, mod aircraft behave like stock ones:
 
 Verified in DCS: on the first start the hook exported 12 unknown types, which all registered without errors. These were the F-15EX V3 mod variants (15 pylons, all tasks, mod weapons such as AMBER and AIM-260A, the mod's own loadouts) and 8 Chinese Asset Pack units that are newer than pydcs. If the hook fails, the error is in `Saved Games\DCS\dcs-mcp-local\mod-export-status.json`.
 
-## 5. Flights, troop lifts, air defense, trains and checks
+## 5. Flights, troop lifts, air defense, trains, mission options and checks
 
 **Where a flight starts and lands.** Every flight builder takes `airfield` for a ground start. It can be:
 
@@ -177,7 +187,7 @@ Verified in DCS: on the first start the hook exported 12 unknown types, which al
 - a FARP or helipad (`list_helipads`), for helicopters,
 - a ship with a deck, such as a carrier; planes can only start from those.
 
-`parking_ids` places the aircraft on chosen spots (ids from `list_parking_spots`, one per aircraft). A spot that does not exist, is taken or does not fit the type is refused. `land_at` and `add_waypoint(waypoint_type="land", airfield=...)` accept the same three kinds of places.
+`parking_ids` places the aircraft on chosen spots (ids from `list_parking_spots`, one per aircraft). A spot that does not exist, is taken or does not fit the type is refused. `land_at`, `add_waypoint(waypoint_type="land", airfield=...)` and `modify_waypoint(index=0, airfield=...)` (flight rebasing) accept the same three kinds of places.
 
 **Troop lift.** `make_troop_transport` wires an AI helicopter lift: a pickup waypoint (Embarking) and a drop waypoint (Disembarking) on the helicopter, plus a wait point (EmbarkToTransport) for each troop group. `create_transport_flight(embark_group=...)` builds the helicopter and the lift in one call.
 
@@ -194,14 +204,24 @@ The helicopter lands `landing_offset_m` from the troops, inside their `pickup_ra
 - `spacing_factor` scales the distances between units.
 - `launcher_count` lays the launchers out again, evenly on a circle.
 - `with_supply` adds a supply truck to the group.
-- `clear_trees` adds a zone over the site and a trees-only "Remove scene objects" action. All sites share one "Tree clearing" trigger. It is off by default, as in the editor.
+- `clear_trees` adds a zone over the site and a trees-only "Remove scene objects" action. All sites share one "Tree clearing" trigger. It is off by default for sites, and on by default for air-defence/radar `add_vehicle_group` placements.
 - `create_ewr(with_guard=True)` adds a Shilka (red) or Vulcan (blue) to the radar's group.
 
-`terrain_check` is on by default. It refuses a site that stands on water or on a slope steeper than `slope_threshold_deg`. Slopes need terrain tiles (section 3); without them only water is checked, coarsely. The result lists the components, `footprint_m` and the terrain findings.
+`terrain_check` is on by default across vehicle, ship and static builders. It refuses land units/statics on water (except amphibious vehicles / offshore oil platforms), ships/offshore statics on land, or ground placements steeper than `slope_threshold_deg`.
 
-**Trains.** `add_train` places a train the way ED's missions store one: a single unit of type `Train` with its cars in order. `list_unit_types("train")` lists the locomotives and wagons. Every waypoint is "On Railroads", and new ones keep the previous speed. DCS moves the train onto the nearest railway when the mission runs. This server has no railway data, so give positions on a railway you know. Maps without railways (Afghanistan, Marianas) refuse trains.
+**Trains.** `add_train` (and `add_vehicle_group(..., wagons=[...])`) places a train the way ED's missions store one: a single unit of type `Train` with its cars in order. `list_unit_types("train")` lists the locomotives and wagons. Every waypoint is "On Railroads", and new ones keep the previous speed. DCS moves the train onto the nearest railway when the mission runs. This server has no railway data, so give positions on a railway you know. Maps without railways (Afghanistan, Marianas) refuse trains.
 
-**validate** also reports:
+**Mission options, weapons, radios, warehouses, groups & drawings.**
+
+- `get_mission_options` / `set_mission_options`: supports Extended F10 View (`f10_view="Extended"` + per-role `f10_view_roles`), DCS 2.9 forced options (`spotting_dots`, `g_warm_up_in_the_air`, `supercarrier_deck_crew`, `supercarrier_1mc`), all option aliases and transactional validation.
+- `set_payload` / `replace_payload`: transactional per-pylon weapon settings (`laser_code`, fuzes), player rearm `restricted` lists and `force=True` warnings.
+- `set_intra_flight_frequency` / `set_radio_presets` / `modify_group`: airframe radio-band validation, automatic Client channel sync (including `SetFrequency` waypoint tasks) and transactional preset rollback.
+- `set_warehouse_inventory`: flat and nested (`planes`/`helicopters`) aircraft stock, `others_amount`, and automatic `wsType` lookup across mission warehouses and `mod-export.json`.
+- `add_unit_to_group`, `move_group`, `clone_group`, `delete_group`: ME-faithful multi-unit/parking placement, `Player`->`Client` handling, tail/callsign/task ID remapping, FARP 150 m support-unit co-movement and full cascading deletion cleanup.
+- `add_polygon_zone`, `modify_zone`, `delete_zone`, `add_coalition_attrition_goal`: self-intersection/shape checks, orphan-reference guard, and percentage attrition counters (`percent`, `target_coalition`, `categories`, `count_by="unit"|"group"`).
+- `drawing`: named colors (`color_name`/`fill_name`), dict RGBA, font validation, oblong `resolution`, and 0-based `index` listing/removal (`renumbered`).
+
+**`validate`, `mission_report` and `build_diagnostic_miz`** also check and visualize:
 
 | Check | Severity |
 |---|---|
@@ -211,19 +231,29 @@ The helicopter lands `landing_offset_m` from the troops, inside their `pickup_ra
 | Invalid laser code (1111–1788) or negative fuze delay in the weapon settings | error |
 | Setting keys that no loadout of that weapon uses | warning |
 | Lua syntax error in a DO SCRIPT, DO SCRIPT FILE or the init script (compiled with Lua 5.1 like DCS, not run) | error |
+| ED waypoint ETA/speed lock constraints & unreachable ETAs (`waypoint_lock_invalid`, `waypoint_eta_unreachable`) | error |
+| Locked or ETA-derived waypoint speed above airframe `max_speed` (`waypoint_speed_above_max`) | warning |
+| Missing `airdrome_id` / `helipad_id` on takeoff or landing waypoint (`missing_airdrome_id`) | error |
+| AI ground-start flight with no landing waypoint (`no_landing_waypoint`) | warning |
+| Human waypoint < 50 m AGL on exported terrain tile (`human_waypoint_above_terrain`) | error |
+| Non-amphibious vehicle route crossing water (`ground_route_water`) / steep slope (`vehicle_steep_slope`) | warning |
+| Client flight frequency outside airframe radio bands (`invalid_frequency`) | error |
+| FARP service provider > 150 m and <= 500 m (`farp_service_out_of_range` + `farp_services` audit) | warning |
+| Broken weapon/aircraft `wsType` in limited or unit warehouse (`warehouse_broken_wstype`) | error |
+| Non-start trigger with no conditions (`trigger_no_conditions`) | warning |
 
-`mission_report` lists each flight's starting fuel (kg and percent of the tank).
+`mission_report(detail="full")` also returns all decoded triggers and goals, and `build_diagnostic_miz(overlay=True)` draws groups, routes, zones, triggers and spatial errors/warnings onto the F10 `Author` layer (`_diag.miz`).
 
 The map extent combines pydcs' map bounds with the box around all airfields, because pydcs' bounds are wrong for several maps. The checks were run against 400 missions ED ships. After tuning they raise no false alarms there, but they do flag livery names in older ED missions that the current install no longer has.
 
 ## 6. Known limitations
 
-- **Terrain** is only available after the export (section 3).
-- **Warehouse stock**: `set_warehouse_inventory` only changes entries that already have a `wsType`. Add new weapons in the ME or with `set_raw_lua`.
+- **Terrain & scenery tiles** come from exporting your own DCS maps (`build_terrain_export_miz`, section 3) rather than pre-bundled elevation/scenery packs. Without an export, only `global-land-mask` water/land checks are available.
+- **Warehouse stock**: `set_warehouse_inventory` resolves `wsType` for new entries from existing warehouses in the mission, `mod-export.json`, dotted-quad `"a.b.c.d"` keys, or an explicit `wsType` dict/list. Unknown weapons with no `wsType` in any of those sources require an explicit `wsType`.
 - **Coalitions**: a new pydcs mission assigns countries differently from the current Mission Editor. Use `set_country_coalition` to adjust.
-- **Data version**: unit and weapon data depends on the pydcs version. New modules may be missing until the next release (`uv lock --upgrade-package pydcs`).
+- **Data version**: unit and weapon data depends on the pydcs version. New modules may be missing until the next release (`uv lock --upgrade-package pydcs`) or can be imported with `install_mod_export` (section 4).
 - **ME fixes**: the server does not repair everything the Mission Editor corrects when saving. Open finished missions once in the ME and check them.
-- **Older ED missions**: unknown country IDs, unknown trigger actions/conditions, and missing Mission Editor defaults are handled automatically by `open_miz` and preserved on save; only missions on maps that pydcs does not support yet (such as `Iraq`, which has no terrain or projection data in pydcs) still fail to open, with a clear error message naming the unsupported map.
+- **Older ED missions**: unknown country IDs, unknown trigger actions/conditions, and missing Mission Editor defaults are handled automatically by `open_miz` and preserved on save; only missions on maps that pydcs does not support yet (such as `Iraq`, which has no terrain or projection data in pydcs 1.0.0) still fail to open, with a clear error message naming the unsupported map.
 - **Trains**: no railway data. DCS snaps a train to the nearest railway, however far away that is.
 - **No live access**: the server only edits files and has no connection to the running sim, just like the original.
 - **Backups**: make a copy of important missions before editing them. The preservation layer has been tested on real missions, but not on every possible one.

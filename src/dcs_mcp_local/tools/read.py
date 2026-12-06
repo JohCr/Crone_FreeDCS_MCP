@@ -264,6 +264,7 @@ def land_point(m, site: str, speed_kmh: float | None = None):
         mp.link_unit = u.id
     mp.type, mp.action = "Land", PointAction.Landing
     mp.alt, mp.speed = 0, (speed_kmh or 300) / 3.6
+    mp.ETA_locked = False
     mp.properties = PointProperties()
     return mp
 

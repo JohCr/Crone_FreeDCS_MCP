@@ -204,9 +204,19 @@ local ok_main, err_main = pcall(function()
     return out
   end
 
+  local function wstype_arr(w)
+    if type(w) == 'table' then
+      local a, b, c, d = num(w[1]), num(w[2]), num(w[3]), num(w[4])
+      if a and b and c and d then return {a, b, c, d} end
+    end
+    return nil
+  end
+
   local function unit(cat, u, W, weapons)
     local o = {category = cat, id = u.type, name = str(u.DisplayName) or str(u.Name) or u.type,
                origin = str(u._origin)}
+    local ws = wstype_arr(u.wsType)
+    if ws then o.ws_type = ws end
     if type(u.Countries) == 'table' then
       local cs = {}
       for _, c in ipairs(u.Countries) do if type(c) == 'string' then cs[#cs + 1] = c end end
@@ -268,6 +278,7 @@ local ok_main, err_main = pcall(function()
     local how, count = nil, 0
     local ok, err = pcall(function()
       local entries, weapons, W = {}, {}, nil
+      local ws_ac = {planes = {}, helicopters = {}}
       local D
       D, how = find_db()
       if D then
@@ -276,8 +287,14 @@ local ok_main, err_main = pcall(function()
           local t = type(D.Units[path[1]]) == 'table' and D.Units[path[1]][path[2]] or nil
           if type(t) == 'table' then
             for _, u in pairs(t) do
-              if type(u) == 'table' and type(u.type) == 'string' and not KNOWN[u.type] then
-                entries[#entries + 1] = unit(cat, u, W, weapons)
+              if type(u) == 'table' and type(u.type) == 'string' then
+                if cat == 'plane' or cat == 'helicopter' then
+                  local ws = wstype_arr(u.wsType)
+                  if ws then ws_ac[cat .. 's'][u.type] = ws end
+                end
+                if not KNOWN[u.type] then
+                  entries[#entries + 1] = unit(cat, u, W, weapons)
+                end
               end
             end
           end
@@ -288,8 +305,13 @@ local ok_main, err_main = pcall(function()
           how = 'me_db_api'
           W = M.weapon_by_CLSID
           for id, u in pairs(M.unit_by_type) do
-            if type(u) == 'table' and type(id) == 'string' and not KNOWN[id] and (u.Pylons or u.M_fuel_max) then
-              entries[#entries + 1] = unit(u.rotor_diameter and 'helicopter' or 'plane', u, W, weapons)
+            if type(u) == 'table' and type(id) == 'string' and (u.Pylons or u.M_fuel_max) then
+              local cat = u.rotor_diameter and 'helicopter' or 'plane'
+              local ws = wstype_arr(u.wsType)
+              if ws then ws_ac[cat .. 's'][id] = ws end
+              if not KNOWN[id] then
+                entries[#entries + 1] = unit(cat, u, W, weapons)
+              end
             end
           end
         end
@@ -311,7 +333,8 @@ local ok_main, err_main = pcall(function()
       lfs.mkdir(OUT_DIR)
       local f = assert(io.open(OUT_DIR .. SEP .. 'mod-export.json', 'w'))
       f:write(to_json({format = 2, dcs_version = okv and str(ver) or nil, source = how, trigger = trigger,
-                       time = os.date('!%Y-%m-%dT%H:%M:%SZ'), mods = mods, units = entries, weapons = weapons}))
+                       time = os.date('!%Y-%m-%dT%H:%M:%SZ'), mods = mods, units = entries, weapons = weapons,
+                       warehouse_wstypes = ws_ac}))
       f:close()
       exported = true
     end)
@@ -542,6 +565,29 @@ def unknown_types_in_mission(mission_table: dict[str, Any]) -> dict[str, tuple[s
                                 pyl.add(int(k))
                             except (TypeError, ValueError):
                                 pass
+    return out
+
+
+def exported_wstypes() -> dict[str, dict[str, list[int]]]:
+    """Warehouse wsType arrays for planes/helicopters exported by the DCS hook, if available."""
+    out: dict[str, dict[str, list[int]]] = {"planes": {}, "helicopters": {}}
+    try:
+        data = load_export()
+    except Exception:  # noqa: BLE001
+        return out
+    if not data:
+        return out
+    ws = data.get("warehouse_wstypes")
+    if isinstance(ws, dict):
+        for cat in ("planes", "helicopters"):
+            if isinstance(ws.get(cat), dict):
+                for k, v in ws[cat].items():
+                    if isinstance(v, list) and len(v) == 4:
+                        out[cat][str(k)] = [int(x) for x in v]
+    for u in data.get("units") or []:
+        tid, cat, w = u.get("id"), u.get("category"), u.get("ws_type")
+        if tid and cat in ("plane", "helicopter") and isinstance(w, list) and len(w) == 4:
+            out[cat + "s"].setdefault(str(tid), [int(x) for x in w])
     return out
 
 

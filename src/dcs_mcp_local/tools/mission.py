@@ -118,40 +118,397 @@ def set_weather(mission_id: str, preset: str | None = None, temperature_c: float
 
 _OPTION_KEYS = {k: k for k in vars(ForcedOptions()).keys() if k != "unknown_options"}
 
+_OPTION_ALIASES = {
+    "f10_view": "options_view",
+    "crash_auto_recovery": "permit_crash",
+    "simplified_flight_model": "easy_flight",
+    "unlimited_fuel": "fuel",
+    "unlimited_weapons": "weapons",
+    "radio_assists": "radio",
+    "random_system_failures": "accidental_failures",
+    "f10_map_user_marks": "user_marks",
+    "g_effects": "geffect",
+    "civ_traffic": "civil_traffic",
+}
+
+_VIEW_CHOICES: dict[str, ForcedOptions.Views | str] = {
+    "map only": ForcedOptions.Views.OnlyMap,
+    "onlymap": ForcedOptions.Views.OnlyMap,
+    "optview_onlymap": ForcedOptions.Views.OnlyMap,
+    "my a/c": ForcedOptions.Views.MyAircraft,
+    "my aircraft": ForcedOptions.Views.MyAircraft,
+    "myaircraft": ForcedOptions.Views.MyAircraft,
+    "optview_myaircraft": ForcedOptions.Views.MyAircraft,
+    "fog of war": ForcedOptions.Views.Allies,
+    "allies": ForcedOptions.Views.Allies,
+    "optview_allies": ForcedOptions.Views.Allies,
+    "allies only": ForcedOptions.Views.OnlyAllies,
+    "onlyallies": ForcedOptions.Views.OnlyAllies,
+    "optview_onlyallies": ForcedOptions.Views.OnlyAllies,
+    "all": ForcedOptions.Views.All,
+    "optview_all": ForcedOptions.Views.All,
+    "extended": "optview_extended",
+    "optview_extended": "optview_extended",
+}
+_VIEW_LABELS = {
+    "optview_onlymap": "Map Only",
+    "optview_myaircraft": "My A/C",
+    "optview_allies": "Fog of War",
+    "optview_onlyallies": "Allies Only",
+    "optview_all": "All",
+    "optview_extended": "Extended",
+}
+
+_LABEL_CHOICES = {
+    "no labels": ForcedOptions.Labels.None_,
+    "none_": ForcedOptions.Labels.None_,
+    "none": ForcedOptions.Labels.None_,
+    "0": ForcedOptions.Labels.None_,
+    "full": ForcedOptions.Labels.Full,
+    "1": ForcedOptions.Labels.Full,
+    "abbreviated": ForcedOptions.Labels.Abbreviate,
+    "abbreviate": ForcedOptions.Labels.Abbreviate,
+    "2": ForcedOptions.Labels.Abbreviate,
+    "symbol only": ForcedOptions.Labels.DotOnly,
+    "dotonly": ForcedOptions.Labels.DotOnly,
+    "3": ForcedOptions.Labels.DotOnly,
+    "dot neutral": ForcedOptions.Labels.NeutralDot,
+    "neutraldot": ForcedOptions.Labels.NeutralDot,
+    "4": ForcedOptions.Labels.NeutralDot,
+}
+
+_GEFFECT_CHOICES = {
+    "none": ForcedOptions.GEffect.None_,
+    "none_": ForcedOptions.GEffect.None_,
+    "reduced": ForcedOptions.GEffect.Game,
+    "game": ForcedOptions.GEffect.Game,
+    "realistic": ForcedOptions.GEffect.Realistic,
+}
+
+_CIV_CHOICES = {
+    "off": ForcedOptions.CivilTraffic.Off,
+    "": ForcedOptions.CivilTraffic.Off,
+    "low": ForcedOptions.CivilTraffic.Low,
+    "medium": ForcedOptions.CivilTraffic.Medium,
+    "high": ForcedOptions.CivilTraffic.High,
+}
+
+_SPOTTING_CHOICES = {
+    "off": 0,
+    "0": 0,
+    "1 pixel": 1,
+    "1_pixel": 1,
+    "1px": 1,
+    "one_pixel": 1,
+    "1": 1,
+    "2 pixels": 2,
+    "2_pixels": 2,
+    "2px": 2,
+    "two_pixels": 2,
+    "2": 2,
+    "auto": 3,
+    "3": 3,
+}
+_SPOTTING_LABELS = {0: "OFF", 1: "1 pixel", 2: "2 pixels", 3: "AUTO"}
+
+_EXTENDED_ROLES = {
+    1: "pilot",
+    2: "jtac_operator",
+    3: "tactical_cmdr",
+    4: "observer",
+    5: "spectator",
+    6: "airboss_lso",
+}
+_ROLE_BY_NAME = {
+    "pilot": 1,
+    "jtac_operator": 2,
+    "jtac": 2,
+    "forward_observer": 2,
+    "tactical_cmdr": 3,
+    "tactical_commander": 3,
+    "observer": 4,
+    "spectator": 5,
+    "airboss_lso": 6,
+    "airboss": 6,
+}
+_LAYER_KINDS = ("planes", "helicopters", "ground", "naval", "weapons")
+_LAYER_SIDES = ("allies", "enemies", "neutral")
+
+_BOOL_KEYS = {
+    "permit_crash", "external_views", "easy_flight", "easy_radar", "immortal", "fuel", "weapons",
+    "easy_communication", "radio", "unrestricted_satnav", "padlock", "wake_turbulence",
+    "accidental_failures", "mini_hud", "cockpit_visual_recon_mode", "user_marks",
+    "cockpit_status_bar", "battle_damage_assessment",
+}
+_EXTRA_OPTION_KEYS = {"spotting_dots", "g_warm_up_in_the_air", "supercarrier_deck_crew", "supercarrier_1mc"}
+
+
+def _default_extended_views() -> dict[int, dict[str, Any]]:
+    return {
+        rid: {"f10ViewOption": "optview_all", "visibleUnitLayersMask": {bit: True for bit in range(15)}}
+        for rid in _EXTENDED_ROLES
+    }
+
+
+def _decode_extended_roles(ext: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    if not isinstance(ext, dict):
+        ext = {}
+    for rid, rname in _EXTENDED_ROLES.items():
+        entry = ext.get(rid) if rid in ext else ext.get(str(rid), {})
+        if not isinstance(entry, dict):
+            entry = {}
+        val = entry.get("f10ViewOption", "optview_all")
+        mask = entry.get("visibleUnitLayersMask") or {}
+        layers: dict[str, dict[str, bool]] = {}
+        for r_idx, kind in enumerate(_LAYER_KINDS):
+            row: dict[str, bool] = {}
+            for c_idx, side in enumerate(_LAYER_SIDES):
+                bit = r_idx * len(_LAYER_SIDES) + c_idx
+                v = mask.get(bit, mask.get(str(bit), True)) if isinstance(mask, dict) else True
+                row[side] = bool(v)
+            layers[kind] = row
+        out[rname] = {"view": _VIEW_LABELS.get(val, val), "value": val, "layers": layers}
+    return out
+
+
+def _resolve_choice(table: dict[str, Any], raw: Any, label: str):
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        key = str(raw)
+        if key in table:
+            return table[key]
+    if isinstance(raw, str):
+        key = raw.strip().lower()
+        if key in table:
+            return table[key]
+    if hasattr(raw, "value"):
+        return raw
+    raise ValueError(f"Invalid value {raw!r} for '{label}'.")
+
 
 @mcp.tool()
 def get_mission_options(mission_id: str) -> dict[str, Any]:
     """Forced options (forcedOptions): labels, external views, invulnerability etc. None = not forced."""
     f = mission(mission_id).forced_options
-    out = {}
+    unk = dict(f.unknown_options or {})
+    out: dict[str, Any] = {}
     for k in _OPTION_KEYS:
         v = getattr(f, k)
         out[k] = v.name if hasattr(v, "name") else v
-    out["unknown_options"] = jsonable(f.unknown_options)
-    out["choices"] = {"options_view": [e.name for e in ForcedOptions.Views],
-                      "labels": [e.name for e in ForcedOptions.Labels],
-                      "civil_traffic": [e.name for e in ForcedOptions.CivilTraffic],
-                      "geffect": [e.name for e in ForcedOptions.GEffect]}
+    is_extended = f.options_view is None and unk.get("optionsView") == "optview_extended"
+    if is_extended:
+        out["options_view"] = "Extended"
+
+    sd_val = unk.get("spottingDot")
+    gw_val = unk.get("gWarmUp")
+    sc = unk.get("Supercarrier") if isinstance(unk.get("Supercarrier"), dict) else {}
+    sc_crew = sc.get("deck_crew") if "deck_crew" in sc else None
+    sc_1mc = sc.get("speakers_enabled") if "speakers_enabled" in sc else None
+
+    out["spotting_dots"] = _SPOTTING_LABELS.get(sd_val, sd_val) if sd_val is not None else None
+    out["g_warm_up_in_the_air"] = gw_val
+    out["supercarrier_deck_crew"] = sc_crew
+    out["supercarrier_1mc"] = sc_1mc
+
+    handled_unk = {"optionsView", "optionsViewExtended", "spottingDot", "gWarmUp"}
+    rem_unk = {k: v for k, v in unk.items() if k not in handled_unk}
+    if "Supercarrier" in rem_unk and isinstance(rem_unk["Supercarrier"], dict):
+        rem_sc = {k: v for k, v in rem_unk["Supercarrier"].items() if k not in ("deck_crew", "speakers_enabled")}
+        if rem_sc:
+            rem_unk["Supercarrier"] = rem_sc
+        else:
+            rem_unk.pop("Supercarrier", None)
+    out["unknown_options"] = jsonable(rem_unk if rem_unk else {})
+
+    enforced: dict[str, Any] = {}
+    left_to_player: list[str] = []
+    for k in sorted(_OPTION_KEYS):
+        v = out[k]
+        if v is None:
+            left_to_player.append(k)
+        elif k == "options_view":
+            raw_v = "optview_extended" if is_extended else getattr(f.options_view, "value", v)
+            enforced["f10_view"] = {"value": raw_v, "choice": _VIEW_LABELS.get(raw_v, v)}
+        else:
+            raw_v = getattr(getattr(f, k), "value", v)
+            enforced[k] = {"value": raw_v, "choice": v}
+    for k, raw_v in (("spotting_dots", sd_val), ("g_warm_up_in_the_air", gw_val),
+                     ("supercarrier_deck_crew", sc_crew), ("supercarrier_1mc", sc_1mc)):
+        if raw_v is None:
+            left_to_player.append(k)
+        else:
+            enforced[k] = {"value": raw_v, "choice": out[k]}
+    out["enforced"] = enforced
+    out["left_to_the_player"] = sorted(left_to_player)
+    if is_extended:
+        out["f10_view_is_extended"] = True
+        out["f10_view_roles"] = _decode_extended_roles(unk.get("optionsViewExtended"))
+
+    out["choices"] = {
+        "options_view": [e.name for e in ForcedOptions.Views] + ["Extended"],
+        "f10_view": ["Map Only", "My A/C", "Fog of War", "Allies Only", "All", "Extended"],
+        "labels": [e.name for e in ForcedOptions.Labels],
+        "civil_traffic": [e.name for e in ForcedOptions.CivilTraffic],
+        "geffect": [e.name for e in ForcedOptions.GEffect],
+        "spotting_dots": ["OFF", "AUTO", "1 pixel", "2 pixels"],
+    }
     return out
 
 
 @mcp.tool()
-def set_mission_options(mission_id: str, options: dict[str, Any]) -> dict[str, Any]:
-    """Set forced options, e.g. {"labels": "Full", "external_views": false, "immortal": false}.
+def set_mission_options(mission_id: str, options: dict[str, Any] | None = None,
+                        f10_view_roles: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Set forced options, e.g. {"labels": "Full", "external_views": false, "f10_view": "Extended"}.
 
-    A null value lifts the forcing. For keys see get_mission_options.
+    A null value lifts the forcing. Supports Extended F10 View via f10_view='Extended' and f10_view_roles.
+    For keys see get_mission_options.
     """
-    m = touch(mission_id)
+    m = mission(mission_id)
     f = m.forced_options
-    enums = {"options_view": ForcedOptions.Views, "labels": ForcedOptions.Labels,
-             "civil_traffic": ForcedOptions.CivilTraffic, "geffect": ForcedOptions.GEffect}
-    for k, v in options.items():
-        if k not in _OPTION_KEYS:
-            raise ValueError(f"Unknown option '{k}': {sorted(_OPTION_KEYS)}")
-        if k in enums and isinstance(v, str):
-            v = next((e for e in enums[k] if e.name.lower() == v.lower()), None) or enums[k](v)
-        setattr(f, k, v)
-    return get_mission_options(mission_id)
+    unk = dict(f.unknown_options or {})
+
+    parsed_opts: list[tuple[str, Any]] = []
+    target_view_extended = (f.options_view is None and unk.get("optionsView") == "optview_extended")
+
+    for raw_k, v in (options or {}).items():
+        k = _OPTION_ALIASES.get(raw_k, raw_k)
+        if k not in _OPTION_KEYS and k not in _EXTRA_OPTION_KEYS:
+            allowed = sorted(set(_OPTION_KEYS) | set(_OPTION_ALIASES) | _EXTRA_OPTION_KEYS)
+            raise ValueError(f"Unknown option '{raw_k}': {allowed}")
+        if v is None:
+            parsed_opts.append((k, None))
+            if k == "options_view":
+                target_view_extended = False
+            continue
+        if k == "options_view":
+            resolved = _resolve_choice(_VIEW_CHOICES, v, raw_k)
+            parsed_opts.append((k, resolved))
+            target_view_extended = (resolved == "optview_extended")
+        elif k == "labels":
+            parsed_opts.append((k, _resolve_choice(_LABEL_CHOICES, v, raw_k)))
+        elif k == "geffect":
+            parsed_opts.append((k, _resolve_choice(_GEFFECT_CHOICES, v, raw_k)))
+        elif k == "civil_traffic":
+            parsed_opts.append((k, _resolve_choice(_CIV_CHOICES, v, raw_k)))
+        elif k == "birds":
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not float(v).is_integer() or not (0 <= int(v) <= 1000):
+                raise ValueError(f"'birds' must be an integer 0..1000, got {v!r}.")
+            parsed_opts.append((k, int(v)))
+        elif k in _BOOL_KEYS:
+            if not isinstance(v, bool):
+                raise ValueError(f"'{raw_k}' must be a boolean (or null), got {v!r}.")
+            parsed_opts.append((k, v))
+        elif k == "spotting_dots":
+            parsed_opts.append((k, _resolve_choice(_SPOTTING_CHOICES, v, raw_k)))
+        elif k in ("g_warm_up_in_the_air", "supercarrier_deck_crew", "supercarrier_1mc"):
+            if not isinstance(v, bool):
+                raise ValueError(f"'{raw_k}' must be a boolean (or null), got {v!r}.")
+            parsed_opts.append((k, v))
+
+    parsed_roles: dict[int, dict[str, Any]] = {}
+    if f10_view_roles is not None:
+        if not target_view_extended:
+            raise ValueError("f10_view_roles requires f10_view='Extended' (already set or passed in options).")
+        if not isinstance(f10_view_roles, dict):
+            raise ValueError("f10_view_roles must be a dict mapping role name -> {view?, layers?}.")
+        for rkey, spec in f10_view_roles.items():
+            if isinstance(rkey, int) and rkey in _EXTENDED_ROLES:
+                rid = rkey
+            elif isinstance(rkey, str) and rkey.isdigit() and int(rkey) in _EXTENDED_ROLES:
+                rid = int(rkey)
+            else:
+                rid = _ROLE_BY_NAME.get(str(rkey).strip().lower())
+            if rid is None:
+                raise ValueError(f"Unknown f10_view role '{rkey}': {list(_EXTENDED_ROLES.values())}")
+            if not isinstance(spec, dict):
+                raise ValueError(f"Role '{rkey}' setting must be a dict {{view?, layers?}}.")
+            extra_keys = set(spec) - {"view", "layers"}
+            if extra_keys:
+                raise ValueError(f"Unknown keys for role '{rkey}': {sorted(extra_keys)}")
+            r_update: dict[str, Any] = {}
+            if "view" in spec and spec["view"] is not None:
+                rv = _resolve_choice(_VIEW_CHOICES, spec["view"], f"f10_view_roles.{rkey}.view")
+                if rv == "optview_extended":
+                    raise ValueError(f"Role '{rkey}' view cannot be 'Extended'.")
+                r_update["view"] = rv.value if hasattr(rv, "value") else rv
+            if "layers" in spec and spec["layers"] is not None:
+                if not isinstance(spec["layers"], dict):
+                    raise ValueError(f"Role '{rkey}' layers must be a dict.")
+                bit_updates: dict[int, bool] = {}
+                for kind, side_map in spec["layers"].items():
+                    k_low = str(kind).strip().lower()
+                    if k_low not in _LAYER_KINDS:
+                        raise ValueError(f"Unknown layer kind '{kind}': {_LAYER_KINDS}")
+                    if not isinstance(side_map, dict):
+                        raise ValueError(f"Layer '{kind}' must map side -> bool.")
+                    r_idx = _LAYER_KINDS.index(k_low)
+                    for side, flag in side_map.items():
+                        s_low = {"neutrals": "neutral"}.get(str(side).strip().lower(), str(side).strip().lower())
+                        if s_low not in _LAYER_SIDES:
+                            raise ValueError(f"Unknown layer side '{side}': {_LAYER_SIDES}")
+                        if not isinstance(flag, bool):
+                            raise ValueError(f"Layer '{kind}.{side}' must be boolean.")
+                        c_idx = _LAYER_SIDES.index(s_low)
+                        bit_updates[r_idx * len(_LAYER_SIDES) + c_idx] = flag
+                r_update["bits"] = bit_updates
+            parsed_roles[rid] = r_update
+
+    touch(mission_id)
+    changed: list[str] = []
+    for k, val in parsed_opts:
+        if k == "options_view":
+            if val == "optview_extended":
+                f.options_view = None
+                f.unknown_options["optionsView"] = "optview_extended"
+                if not isinstance(f.unknown_options.get("optionsViewExtended"), dict):
+                    f.unknown_options["optionsViewExtended"] = _default_extended_views()
+            else:
+                f.options_view = val
+                f.unknown_options.pop("optionsView", None)
+                f.unknown_options.pop("optionsViewExtended", None)
+            changed.append("options_view")
+        elif k == "spotting_dots":
+            if val is None:
+                f.unknown_options.pop("spottingDot", None)
+            else:
+                f.unknown_options["spottingDot"] = val
+            changed.append(k)
+        elif k == "g_warm_up_in_the_air":
+            if val is None:
+                f.unknown_options.pop("gWarmUp", None)
+            else:
+                f.unknown_options["gWarmUp"] = val
+            changed.append(k)
+        elif k in ("supercarrier_deck_crew", "supercarrier_1mc"):
+            sc_key = "deck_crew" if k == "supercarrier_deck_crew" else "speakers_enabled"
+            sc_tbl = dict(f.unknown_options.get("Supercarrier") or {})
+            if val is None:
+                sc_tbl.pop(sc_key, None)
+            else:
+                sc_tbl[sc_key] = val
+            if sc_tbl:
+                f.unknown_options["Supercarrier"] = sc_tbl
+            else:
+                f.unknown_options.pop("Supercarrier", None)
+            changed.append(k)
+        else:
+            setattr(f, k, val)
+            changed.append(k)
+
+    if parsed_roles:
+        ext = f.unknown_options.setdefault("optionsViewExtended", _default_extended_views())
+        for rid, upd in parsed_roles.items():
+            entry = ext.setdefault(rid, {"f10ViewOption": "optview_all", "visibleUnitLayersMask": {b: True for b in range(15)}})
+            if "view" in upd:
+                entry["f10ViewOption"] = upd["view"]
+            if "bits" in upd:
+                mask = entry.setdefault("visibleUnitLayersMask", {b: True for b in range(15)})
+                mask.update(upd["bits"])
+        changed.append("f10_view_roles")
+
+    res = get_mission_options(mission_id)
+    res["changed"] = sorted(set(changed))
+    return res
 
 
 @mcp.tool()

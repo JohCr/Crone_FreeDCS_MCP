@@ -33,6 +33,7 @@ def _wp(m, g, pos, alt, speed_kmh, name=None, action=PointAction.TurningPoint) -
     mp.alt = alt
     mp.alt_type = "RADIO" if g.units[0].unit_type.helicopter else "BARO"
     mp.speed = speed_kmh / 3.6
+    mp.ETA_locked = False
     mp.properties = PointProperties()
     if name:
         mp.name = name

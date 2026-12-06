@@ -45,6 +45,8 @@ class Session:
     notes: list[str] = field(default_factory=list)
     extra_files: dict[str, str] = field(default_factory=dict)  # zip entry -> local file (kneeboards ...)
     removed_files: set[str] = field(default_factory=set)  # zip entries of the original that should be dropped
+    farp_supports: dict[int, list[int]] = field(default_factory=dict)  # FARP group_id -> support group_ids
+    tree_clears: dict[int, int] = field(default_factory=dict)  # group_id -> tree-clear zone_id
 
 
 SESSIONS: dict[str, Session] = {}

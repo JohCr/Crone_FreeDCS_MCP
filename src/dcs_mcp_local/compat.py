@@ -108,11 +108,43 @@ class _PassThroughMap(dict):
         raise KeyError(key)
 
 
+_PATCHED_FORCED_OPTIONS = False
+
+
 def install() -> None:
+    global _PATCHED_FORCED_OPTIONS
     if not isinstance(action.actions_map, _PassThroughMap):
         action.actions_map = _PassThroughMap(action.actions_map, PassThroughAction)
     if not isinstance(condition.condition_map, _PassThroughMap):
         condition.condition_map = _PassThroughMap(condition.condition_map, PassThroughCondition)
+    if not _PATCHED_FORCED_OPTIONS:
+        from dcs.forcedoptions import ForcedOptions
+
+        orig_load = ForcedOptions.load_from_dict
+        orig_dict = ForcedOptions.dict
+
+        def _load_from_dict(self, d):
+            if isinstance(d, dict) and d.get("optionsView") == "optview_extended":
+                d_copy = {k: v for k, v in d.items() if k != "optionsView"}
+                orig_load(self, d_copy)
+                self.options_view = None
+                self.unknown_options["optionsView"] = "optview_extended"
+            else:
+                orig_load(self, d)
+
+        def _dict(self):
+            res = orig_dict(self)
+            if self.options_view is not None:
+                res.pop("optionsViewExtended", None)
+            elif "optionsView" in self.unknown_options:
+                res["optionsView"] = self.unknown_options["optionsView"]
+                if "optionsViewExtended" in self.unknown_options:
+                    res["optionsViewExtended"] = copy.deepcopy(self.unknown_options["optionsViewExtended"])
+            return res
+
+        ForcedOptions.load_from_dict = _load_from_dict  # type: ignore[method-assign]
+        ForcedOptions.dict = _dict  # type: ignore[method-assign]
+        _PATCHED_FORCED_OPTIONS = True
 
 
 # --------------------------------------------------------------------------- #
