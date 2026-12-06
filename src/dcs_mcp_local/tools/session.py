@@ -8,9 +8,9 @@ from typing import Any
 
 import dcs
 
-from .. import mods, paths
-from ..core import (SESSIONS, mcp, new_session, normalized_copy, read_miz_tables, restore_missing, rewrite_miz_table,
-                    session, terrain_class, terrain_classes)
+from .. import compat, mods, paths
+from ..core import (SESSIONS, iter_groups, mcp, new_session, normalized_copy, read_miz_tables, restore_missing,
+                    rewrite_miz_table, session, terrain_class, terrain_classes)
 from .read import summarize_mission
 
 # Areas pydcs models completely and that the user changes deliberately: don't "repair" them
@@ -57,6 +57,9 @@ def open_miz(path: str) -> dict[str, Any]:
     """
     p = _resolve_path(path, must_exist=True)
     original = read_miz_tables(p)
+    compat.install()
+    compat.check_theatre(original.get("mission") or {})
+    unknown_countries = compat.register_unknown_countries(original.get("mission") or {})
     # Unit types pydcs does not know (mods without an export): minimal placeholders so nothing is lost.
     placeholders = []
     for tid, (cat, pylons) in mods.unknown_types_in_mission(original.get("mission") or {}).items():
@@ -80,15 +83,138 @@ def open_miz(path: str) -> dict[str, Any]:
                                    "have no weapon/task data. install_mod_export imports the real definitions.")
     if repaired:
         out["repaired_lua_files"] = repaired
+    if unknown_countries:
+        out["unknown_countries"] = unknown_countries
     return {**out, **summarize_mission(mid)}
 
 
+def _dangling_reason(item: Any, unit_ids: set[int], group_ids: set[int], zone_ids: set[int]) -> str | None:
+    if type(item).__module__.endswith("compat"):
+        return None
+    d = item.dict() if hasattr(item, "dict") else {}
+
+    def walk(obj: Any) -> str | None:
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                if k in ("unit", "unit_id", "zoneunit") and isinstance(v, int) and not isinstance(v, bool) and v not in unit_ids:
+                    return f"missing unit {v}"
+                if k in ("group", "group_id") and isinstance(v, int) and not isinstance(v, bool) and v not in group_ids:
+                    return f"missing group {v}"
+                if k == "ai_task":
+                    gid = v[0] if isinstance(v, (list, tuple)) and v else (v.get(1) if isinstance(v, dict) else None)
+                    if isinstance(gid, int) and not isinstance(gid, bool) and gid not in group_ids:
+                        return f"missing group {gid}"
+                if k in ("zone", "zone_id") and isinstance(v, int) and not isinstance(v, bool) and v not in zone_ids:
+                    return f"missing zone {v}"
+                r = walk(v)
+                if r:
+                    return r
+        elif isinstance(obj, list):
+            for it in obj:
+                r = walk(it)
+                if r:
+                    return r
+        return None
+
+    return walk(d)
+
+
+def _is_or_item(c: Any) -> bool:
+    if getattr(c, "predicate", None) == "or":
+        return True
+    try:
+        return isinstance(c.dict(), dict) and c.dict().get("predicate") == "or"
+    except Exception:
+        return False
+
+
+def _cleanup_dangling_triggers_and_goals(m: dcs.Mission) -> tuple[list[str], list[str]]:
+    groups = list(iter_groups(m))
+    group_ids = {g.id for *_r, g in groups}
+    unit_ids = {u.id for *_r, g in groups for u in g.units}
+    zone_ids = {z.id for z in m.triggers.zones()}
+    repaired: list[str] = []
+    warnings: list[str] = []
+
+    kept_triggers = []
+    for t in m.triggerrules.triggers:
+        orig_had_conds = bool(t.rules)
+        orig_had_acts = bool(t.actions)
+        had_trailing_or = bool(t.rules) and _is_or_item(t.rules[-1])
+
+        new_rules = []
+        removed_cond = False
+        for c in t.rules:
+            reason = _dangling_reason(c, unit_ids, group_ids, zone_ids)
+            if reason:
+                removed_cond = True
+                pred = (c.dict() if hasattr(c, "dict") else {}).get("predicate", "?")
+                repaired.append(f"trigger '{t.comment}' removed condition {pred} ({reason})")
+            else:
+                new_rules.append(c)
+
+        new_actions = []
+        for a in t.actions:
+            reason = _dangling_reason(a, unit_ids, group_ids, zone_ids)
+            if reason:
+                pred = (a.dict() if hasattr(a, "dict") else {}).get("predicate", "?")
+                repaired.append(f"trigger '{t.comment}' removed action {pred} ({reason})")
+            else:
+                new_actions.append(a)
+
+        if removed_cond or (new_rules and (_is_or_item(new_rules[0]) or _is_or_item(new_rules[-1]))):
+            if had_trailing_or and not removed_cond:
+                warnings.append(f"Trigger '{t.comment}' had a trailing OR condition that was removed on save.")
+            norm_rules = []
+            for r in new_rules:
+                if _is_or_item(r):
+                    if not norm_rules or _is_or_item(norm_rules[-1]):
+                        continue
+                norm_rules.append(r)
+            while norm_rules and _is_or_item(norm_rules[-1]):
+                norm_rules.pop()
+            new_rules = norm_rules
+
+        t.rules = new_rules
+        t.actions = new_actions
+
+        if (orig_had_acts and not new_actions) or (orig_had_conds and not new_rules and not new_actions):
+            repaired.append(f"trigger '{t.comment}' dropped (empty after dangling reference cleanup)")
+            continue
+        if orig_had_conds and not new_rules and t.predicate != "triggerStart":
+            warnings.append(f"Trigger '{t.comment}' has no conditions left after removing dangling references.")
+        kept_triggers.append(t)
+    m.triggerrules.triggers = kept_triggers
+
+    for side, lst in list(m.goals.goals.items()):
+        kept_goals = []
+        for gl in lst:
+            orig_had_rules = bool(gl.rules)
+            new_gl_rules = []
+            for r in gl.rules:
+                reason = _dangling_reason(r, unit_ids, group_ids, zone_ids)
+                if reason:
+                    pred = (r.dict() if hasattr(r, "dict") else {}).get("predicate", "?")
+                    repaired.append(f"goal {side} '{gl.comment}' removed condition {pred} ({reason})")
+                else:
+                    new_gl_rules.append(r)
+            gl.rules = new_gl_rules
+            if orig_had_rules and not new_gl_rules:
+                repaired.append(f"goal {side} '{gl.comment}' dropped (no conditions left)")
+                continue
+            kept_goals.append(gl)
+        m.goals.goals[side] = kept_goals
+
+    return repaired, warnings
+
+
 @mcp.tool()
-def save_miz(mission_id: str, path: str | None = None) -> dict[str, Any]:
+def save_miz(mission_id: str, path: str | None = None, repair_dangling: bool = True) -> dict[str, Any]:
     """Write the session as a .miz (atomically). Without path the opened file is overwritten.
 
     When saving an opened file, keys pydcs does not know are restored from the original
-    (`preserved`) so nothing gets lost.
+    (`preserved`) so nothing gets lost. With repair_dangling=True (default), triggers/goals
+    referencing deleted units, groups or zones are cleaned up before writing.
     """
     s = session(mission_id)
     if path:
@@ -97,6 +223,10 @@ def save_miz(mission_id: str, path: str | None = None) -> dict[str, Any]:
         target = s.source_path
     else:
         raise ValueError("New mission: please give a path (a file name is enough, it goes to the DCS missions folder).")
+    repaired_refs: list[str] = []
+    save_warnings: list[str] = []
+    if repair_dangling:
+        repaired_refs, save_warnings = _cleanup_dangling_triggers_and_goals(s.mission)
     os.makedirs(os.path.dirname(target), exist_ok=True)
     fd, tmp = tempfile.mkstemp(suffix=".miz", dir=os.path.dirname(target))
     os.close(fd)
@@ -125,8 +255,16 @@ def save_miz(mission_id: str, path: str | None = None) -> dict[str, Any]:
     s.source_path, s.dirty = target, False
     s.mission.filename = target
     s.original = read_miz_tables(target)
-    return {"saved": target, "preserved_count": len(preserved), "preserved": preserved[:50],
-            "files_carried_over": files_kept}
+    return {
+        "saved": target,
+        "folder": os.path.dirname(target),
+        "missions_dir": paths.missions_dir(),
+        "preserved_count": len(preserved),
+        "preserved": preserved[:50],
+        "files_carried_over": files_kept,
+        "repaired": repaired_refs,
+        "warnings": save_warnings,
+    }
 
 
 def _trig_sig(rule: dict) -> tuple:

@@ -18,7 +18,7 @@ from dcs import lua, mapping
 from dcs.terrain.terrain import Terrain
 from mcp.server.mcpserver import MCPServer
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 mcp = MCPServer(
     "dcs-mcp-local",
@@ -45,6 +45,8 @@ class Session:
     notes: list[str] = field(default_factory=list)
     extra_files: dict[str, str] = field(default_factory=dict)  # zip entry -> local file (kneeboards ...)
     removed_files: set[str] = field(default_factory=set)  # zip entries of the original that should be dropped
+    farp_supports: dict[int, list[int]] = field(default_factory=dict)  # FARP group_id -> support group_ids
+    tree_clears: dict[int, int] = field(default_factory=dict)  # group_id -> tree-clear zone_id
 
 
 SESSIONS: dict[str, Session] = {}
@@ -96,6 +98,20 @@ def terrain_class(name: str) -> type[Terrain]:
     if key in aliases and aliases[key] in classes:
         return classes[aliases[key]]
     raise ValueError(f"Unknown terrain '{name}'. Known: {sorted(c.__name__ for c in classes.values())}")
+
+
+class _Train(dcs.unittype.VehicleType):
+    id = "Train"
+    name = "Train"
+    detection_range = 0
+    threat_range = 0
+    air_weapon_dist = 0
+
+
+dcs.vehicles.vehicle_map.setdefault("Train", _Train)
+
+RAILWAY_CARS = {**{c.id: "locomotive" for c in vars(dcs.vehicles.Locomotive).values() if isinstance(c, type)},
+                **{c.id: "wagon" for c in vars(dcs.vehicles.Carriage).values() if isinstance(c, type)}}
 
 
 def unit_maps() -> dict[str, dict[str, Any]]:
@@ -421,25 +437,139 @@ _POINT_DEFAULTS = {"formation_template": "", "ETA": 0, "ETA_locked": False, "spe
                    "alt_type": "BARO", "action": "Turning Point", "type": "Turning Point"}
 _UNIT_DEFAULTS = {"heading": 0, "psi": 0, "skill": "Average"}
 
+_ACTION_DEFAULTS: dict[str, dict[str, Any]] = {
+    **{p: {"clearview": False}
+       for p in ("a_out_text_delay", "a_out_text_delay_s", "a_out_text_delay_c", "a_out_text_delay_g")},
+    "a_out_text_delay_u": {"clearview": False, "start_delay": 0},
+    **{p: {"clearview": False, "start_delay": 0, "horzAlignment": "0", "vertAlignment": "0",
+           "size": 100, "size_units": "0"}
+       for p in ("a_out_picture", "a_out_picture_s", "a_out_picture_c", "a_out_picture_g", "a_out_picture_u")},
+    **{p: {"value": 1}
+       for p in ("a_add_radio_item", "a_add_radio_item_for_coalition", "a_add_radio_item_for_group",
+                 "a_set_flag_value", "a_inc_flag", "a_dec_flag")},
+    "a_cockpit_perform_clickable_action": {"value": 0},
+    "a_set_command_with_value": {"value": 0},
+    "a_prevent_controls_synchronization": {"value": False},
+    **{p: {"value": 1, "readonly": True, "comment": ""}
+       for p in ("a_mark_to_all", "a_mark_to_coalition", "a_mark_to_group")},
+    **{p: {"altitude": 1}
+       for p in ("a_explosion", "a_explosion_marker", "a_illumination_bomb", "a_signal_flare")},
+}
+
+_CONDITION_DEFAULTS: dict[str, dict[str, Any]] = {
+    **{p: {"value": 10} for p in ("c_flag_equals", "c_flag_less", "c_flag_more")},
+    **{p: {"altitude": 1}
+       for p in ("c_dead_zone", "c_unit_altitude_higher", "c_unit_altitude_lower",
+                 "c_unit_altitude_higher_AGL", "c_unit_altitude_lower_AGL")},
+}
+
+
+def _apply_defaults(item: Any, table: dict[str, dict[str, Any]]) -> bool:
+    if not isinstance(item, dict):
+        return False
+    defaults = table.get(item.get("predicate"))
+    if not defaults:
+        return False
+    changed = False
+    for k, v in defaults.items():
+        if k not in item:
+            item[k] = v
+            changed = True
+    return changed
+
+
+def _fill_task_defaults(task_dict: Any, group_names: dict[int, str],
+                        pt_alt: Any = None, pt_speed: Any = None) -> bool:
+    if not isinstance(task_dict, dict):
+        return False
+    changed = False
+    tid = task_dict.get("id")
+    params = task_dict.get("params")
+    if isinstance(params, dict):
+        if tid == "FAC_AttackGroup":
+            if "groupId" not in params:
+                params["groupId"] = 0
+                changed = True
+            if "groupName" not in params:
+                params["groupName"] = group_names.get(params.get("groupId"), "")
+                changed = True
+        elif tid == "RecoveryTanker":
+            if "groupId" not in params:
+                params["groupId"] = 0
+                changed = True
+            if "altitude" not in params:
+                params["altitude"] = pt_alt if pt_alt is not None else 2000
+                changed = True
+            if "speed" not in params:
+                params["speed"] = pt_speed if pt_speed is not None else 138.88888888889
+                changed = True
+        if _fill_task_defaults(params.get("task"), group_names, pt_alt, pt_speed):
+            changed = True
+        tasks = params.get("tasks")
+        if isinstance(tasks, dict):
+            for sub in tasks.values():
+                if _fill_task_defaults(sub, group_names, pt_alt, pt_speed):
+                    changed = True
+    return changed
+
 
 def _fill_mission_defaults(mission: dict) -> bool:
     changed = False
+    group_names: dict[int, str] = {}
     for side in (mission.get("coalition") or {}).values():
         if not isinstance(side, dict):
             continue
         for ctry in (side.get("country") or {}).values():
+            if not isinstance(ctry, dict):
+                continue
+            for cat in ("plane", "helicopter", "vehicle", "ship", "static"):
+                for g in ((ctry.get(cat) or {}).get("group") or {}).values():
+                    if isinstance(g, dict) and isinstance(g.get("groupId"), int):
+                        group_names[g["groupId"]] = str(g.get("name") or "")
+    for side in (mission.get("coalition") or {}).values():
+        if not isinstance(side, dict):
+            continue
+        for ctry in (side.get("country") or {}).values():
+            if not isinstance(ctry, dict):
+                continue
             for cat in ("plane", "helicopter", "vehicle", "ship"):
                 for g in ((ctry.get(cat) or {}).get("group") or {}).values():
+                    if not isinstance(g, dict):
+                        continue
                     for pt in ((g.get("route") or {}).get("points") or {}).values():
+                        if not isinstance(pt, dict):
+                            continue
                         for k, v in _POINT_DEFAULTS.items():
                             if k not in pt:
                                 pt[k] = v
                                 changed = True
+                        if _fill_task_defaults(pt.get("task"), group_names, pt.get("alt"), pt.get("speed")):
+                            changed = True
+                    for t in (g.get("tasks") or {}).values():
+                        if _fill_task_defaults(t, group_names):
+                            changed = True
                     for u in (g.get("units") or {}).values():
+                        if not isinstance(u, dict):
+                            continue
                         for k, v in _UNIT_DEFAULTS.items():
                             if k not in u:
                                 u[k] = v
                                 changed = True
+    for rule in (mission.get("trigrules") or {}).values():
+        if not isinstance(rule, dict):
+            continue
+        for a in (rule.get("actions") or {}).values():
+            if _apply_defaults(a, _ACTION_DEFAULTS):
+                changed = True
+        for c in (rule.get("rules") or {}).values():
+            if _apply_defaults(c, _CONDITION_DEFAULTS):
+                changed = True
+    for goal in (mission.get("goals") or {}).values() if isinstance(mission.get("goals"), dict) else []:
+        if not isinstance(goal, dict):
+            continue
+        for c in (goal.get("rules") or {}).values():
+            if _apply_defaults(c, _CONDITION_DEFAULTS):
+                changed = True
     return changed
 
 
@@ -451,6 +581,8 @@ def _externalize_strings(mission: dict, dictionary: dict) -> bool:
     """The ME keeps briefing and message texts in l10n/DEFAULT/dictionary and only stores DictKey_... ids in
     the mission. Generated missions often write the text inline; pydcs then cannot resolve it. Move such
     texts into the dictionary (DCS reads both forms, so the mission stays the same in DCS)."""
+    from . import compat
+
     changed = False
     next_id = int(mission.get("maxDictId") or 0)
 
@@ -470,6 +602,8 @@ def _externalize_strings(mission: dict, dictionary: dict) -> bool:
         ext(mission, f, f)
     for rule in (mission.get("trigrules") or {}).values():
         for act in (rule.get("actions") or {}).values() if isinstance(rule, dict) else []:
+            if not isinstance(act, dict) or act.get("predicate") not in compat.KNOWN_ACTIONS:
+                continue
             for k in _ACTION_TEXT_KEYS:
                 if k in act:
                     ext(act, k, "ActionText")
@@ -504,7 +638,12 @@ def normalized_copy(path: str) -> tuple[str | None, list[str]]:
         if isinstance(mission, dict):
             if _fill_mission_defaults(mission):
                 changed.add("mission")
-                repaired.append("mission (missing waypoint/unit defaults)")
+                repaired.append("mission (missing ME defaults)")
+            from . import compat
+            unknown_preds = compat.annotate_unknown_predicates(mission)
+            if unknown_preds:
+                changed.add("mission")
+                repaired.append(f"mission (trigger predicates kept verbatim: {', '.join(unknown_preds)})")
             dictionary = values.setdefault(dict_entry, {})
             if not isinstance(dictionary, dict):
                 dictionary = values[dict_entry] = {}
@@ -552,6 +691,11 @@ def reload_through_file(mission_id: str, mutate) -> Any:
         s.mission.save(tmp)
         tables = read_miz_tables(tmp)
         result = mutate(tables)
+        if isinstance(tables.get("mission"), dict):
+            from . import compat
+            compat.install()
+            compat.register_unknown_countries(tables["mission"])
+            compat.annotate_unknown_predicates(tables["mission"])
         for name, value in tables.items():
             rewrite_miz_table(tmp, name, value)
         m = dcs.Mission(s.mission.terrain.__class__())

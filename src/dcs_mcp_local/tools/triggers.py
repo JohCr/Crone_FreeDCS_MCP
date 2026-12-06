@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import inspect
+import math
 from typing import Any
 
 from dcs import action, condition, goals, mapping, triggers
 from dcs.translation import String
 
-from ..core import find_group, find_unit, jsonable, mcp, mission, point_out, to_point, touch
+from ..core import find_group, find_unit, iter_groups, jsonable, mcp, mission, point_out, to_point, touch
 from .read import _airport
 
 COND_BY_NAME = {cls.__name__: cls for cls in condition.condition_map.values()}
@@ -48,6 +49,85 @@ def _color(rgba: list[float] | None):
     return {i + 1: float(v) for i, v in enumerate(rgba)}
 
 
+def _format_zone_prop(v: Any) -> str:
+    if v is None:
+        return ""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, float):
+        if v.is_integer():
+            return str(int(v))
+        return f"{v:.15f}".rstrip("0").rstrip(".")
+    return str(v)
+
+
+def _walk_zone_refs(obj: Any, z_id: int, z_name: str, where: str, pred: str | None, out: list[dict[str, Any]]) -> None:
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k in ("zone", "zone_id", "zoneId"):
+                if isinstance(v, int) and not isinstance(v, bool) and v == z_id:
+                    out.append({"where": where, "predicate": pred, "ref_type": "int"})
+                elif isinstance(v, str) and v == z_name:
+                    out.append({"where": where, "predicate": pred, "ref_type": "str"})
+            else:
+                _walk_zone_refs(v, z_id, z_name, where, pred, out)
+    elif isinstance(obj, list):
+        for it in obj:
+            _walk_zone_refs(it, z_id, z_name, where, pred, out)
+
+
+def _zone_references(m, z) -> list[dict[str, Any]]:
+    refs: list[dict[str, Any]] = []
+    for i, t in enumerate(m.triggerrules.triggers):
+        for kind, lst in (("condition", t.rules), ("action", t.actions)):
+            for item in lst:
+                d = item.dict() if hasattr(item, "dict") else {}
+                _walk_zone_refs(d, z.id, z.name, f"trigger[{i}] '{t.comment}' ({kind})", d.get("predicate"), refs)
+    for side, gls in m.goals.goals.items():
+        for i, gl in enumerate(gls):
+            for r in gl.rules:
+                d = r.dict() if hasattr(r, "dict") else {}
+                _walk_zone_refs(d, z.id, z.name, f"goal {side}[{i}] '{gl.comment}'", d.get("predicate"), refs)
+    for *_r, cat, g in iter_groups(m):
+        for pi, pt in enumerate(getattr(g, "points", [])):
+            for t in getattr(pt, "tasks", []):
+                td = t.dict() if hasattr(t, "dict") else {}
+                _walk_zone_refs(td, z.id, z.name, f"group '{g.name}' wp[{pi}] task '{td.get('id')}'", td.get("id"), refs)
+        for ti, t in enumerate(getattr(g, "tasks", [])):
+            td = t.dict() if hasattr(t, "dict") else {}
+            _walk_zone_refs(td, z.id, z.name, f"group '{g.name}' triggered_action[{ti}]", td.get("id"), refs)
+    return refs
+
+
+def _seg_intersect(a1, a2, b1, b2) -> bool:
+    def ccw(p1, p2, p3):
+        return (p3.y - p1.y) * (p2.x - p1.x) - (p2.y - p1.y) * (p3.x - p1.x)
+    d1 = ccw(a1, a2, b1)
+    d2 = ccw(a1, a2, b2)
+    d3 = ccw(b1, b2, a1)
+    d4 = ccw(b1, b2, a2)
+    return ((d1 > 0 and d2 < 0) or (d1 < 0 and d2 > 0)) and ((d3 > 0 and d4 < 0) or (d3 < 0 and d4 > 0))
+
+
+def _validate_polygon_vertices(pts: list[mapping.Point]) -> None:
+    if len(pts) < 3:
+        raise ValueError("Polygon requires at least 3 vertices.")
+    area2 = sum(pts[i].x * pts[(i + 1) % len(pts)].y - pts[(i + 1) % len(pts)].x * pts[i].y for i in range(len(pts)))
+    if abs(area2) < 1e-3:
+        raise ValueError("Polygon vertices are collinear / have zero area.")
+    n = len(pts)
+    for i in range(n):
+        a1, a2 = pts[i], pts[(i + 1) % n]
+        for j in range(i + 2, n):
+            if i == 0 and j == n - 1:
+                continue
+            b1, b2 = pts[j], pts[(j + 1) % n]
+            if _seg_intersect(a1, a2, b1, b2):
+                raise ValueError("Polygon edges self-intersect (bowtie geometry).")
+
+
 # --------------------------------------------------------------------------- #
 # Zones
 # --------------------------------------------------------------------------- #
@@ -59,13 +139,13 @@ def list_zones(mission_id: str) -> list[dict[str, Any]]:
 
 @mcp.tool()
 def add_zone(mission_id: str, name: str, position: dict, radius_m: float = 1500, hidden: bool = False,
-             color_rgba: list[float] | None = None, properties: dict[str, str] | None = None,
+             color_rgba: list[float] | None = None, properties: dict[str, Any] | None = None,
              linked_unit: str | None = None) -> dict[str, Any]:
     """Circular trigger zone. color_rgba 0..1, e.g. [1, 0, 0, 0.15]. linked_unit makes it move with a unit."""
     m = touch(mission_id)
     if any(z.name == name for z in m.triggers.zones()):
         raise ValueError(f"Zone '{name}' already exists.")
-    props = {i + 1: {"key": k, "value": v} for i, (k, v) in enumerate((properties or {}).items())}
+    props = {i + 1: {"key": str(k), "value": _format_zone_prop(v)} for i, (k, v) in enumerate((properties or {}).items())}
     z = m.triggers.add_triggerzone(to_point(m, position), radius_m, hidden, name, _color(color_rgba), props)
     if linked_unit:
         z.link_unit_id = find_unit(m, linked_unit)[4].id
@@ -74,32 +154,56 @@ def add_zone(mission_id: str, name: str, position: dict, radius_m: float = 1500,
 
 @mcp.tool()
 def add_polygon_zone(mission_id: str, name: str, vertices: list[dict], hidden: bool = False,
-                     color_rgba: list[float] | None = None) -> dict[str, Any]:
+                     color_rgba: list[float] | None = None,
+                     properties: dict[str, Any] | None = None) -> dict[str, Any]:
     """Polygon zone (quad point in the editor means 4 corners; DCS also accepts more)."""
-    m = touch(mission_id)
+    m = mission(mission_id)
     if any(z.name == name for z in m.triggers.zones()):
         raise ValueError(f"Zone '{name}' already exists.")
     pts = [to_point(m, v) for v in vertices]
-    if len(pts) < 3:
-        raise ValueError("Mindestens 3 Ecken.")
+    _validate_polygon_vertices(pts)
+    touch(mission_id)
     cx = sum(p.x for p in pts) / len(pts)
     cy = sum(p.y for p in pts) / len(pts)
-    z = m.triggers.add_triggerzone_quad(mapping.Point(cx, cy, m.terrain), pts, hidden, name, _color(color_rgba))
+    props = {i + 1: {"key": str(k), "value": _format_zone_prop(v)} for i, (k, v) in enumerate((properties or {}).items())}
+    z = m.triggers.add_triggerzone_quad(mapping.Point(cx, cy, m.terrain), pts, hidden, name, _color(color_rgba), props)
     return _zone_dict(z)
 
 
 @mcp.tool()
 def modify_zone(mission_id: str, name: str, new_name: str | None = None, position: dict | None = None,
                 radius_m: float | None = None, hidden: bool | None = None,
-                color_rgba: list[float] | None = None) -> dict[str, Any]:
-    """Rename or move a zone, change radius/visibility/color."""
-    m = touch(mission_id)
+                color_rgba: list[float] | None = None, properties: dict[str, Any] | None = None,
+                vertices: list[dict] | None = None) -> dict[str, Any]:
+    """Rename or move a zone, change radius/vertices (polygon)/visibility/color/properties transactionally."""
+    m = mission(mission_id)
     z = _zone(m, name)
+    is_poly = bool(getattr(z, "verticies", None))
+    if is_poly and radius_m is not None:
+        raise ValueError(f"Zone '{name}' is a polygon zone and has no radius_m.")
+    if not is_poly and vertices is not None:
+        raise ValueError(f"Zone '{name}' is a circle zone and cannot accept polygon vertices.")
     if new_name:
-        if any(o.name == new_name for o in m.triggers.zones()):
+        if any(o is not z and o.name == new_name for o in m.triggers.zones()):
             raise ValueError(f"'{new_name}' is already taken.")
+        str_refs = [r for r in _zone_references(m, z) if r["ref_type"] == "str"]
+        if str_refs:
+            raise ValueError(f"Cannot rename zone '{name}'; referenced by string name in {str_refs}.")
+    new_pts = None
+    if vertices is not None:
+        new_pts = [to_point(m, v) for v in vertices]
+        _validate_polygon_vertices(new_pts)
+    if properties is not None and not isinstance(properties, dict):
+        raise ValueError("properties must be a dict {key: value}.")
+
+    touch(mission_id)
+    if new_name:
         z.name = new_name
-    if position:
+    if new_pts is not None:
+        z.verticies = new_pts
+        z.position = mapping.Point(sum(v.x for v in new_pts) / len(new_pts),
+                                   sum(v.y for v in new_pts) / len(new_pts), m.terrain)
+    elif position:
         p = to_point(m, position)
         if getattr(z, "verticies", None):
             dx, dy = p.x - z.position.x, p.y - z.position.y
@@ -111,16 +215,23 @@ def modify_zone(mission_id: str, name: str, new_name: str | None = None, positio
         z.hidden = hidden
     if color_rgba:
         z.color = _color(color_rgba)
+    if properties is not None:
+        z.properties = {i + 1: {"key": str(k), "value": _format_zone_prop(v)} for i, (k, v) in enumerate(properties.items())}
     return _zone_dict(z)
 
 
 @mcp.tool()
-def delete_zone(mission_id: str, name: str) -> dict[str, str]:
-    """Delete a zone (validate reports triggers that use it)."""
-    m = touch(mission_id)
+def delete_zone(mission_id: str, name: str, force: bool = False) -> dict[str, Any]:
+    """Delete a zone. Refuses deletion if referenced by triggers/goals/tasks unless force=True."""
+    m = mission(mission_id)
     z = _zone(m, name)
+    refs = _zone_references(m, z)
+    if refs and not force:
+        raise ValueError(f"Zone '{name}' (id={z.id}) is still referenced: {refs}. Pass force=True to delete anyway.")
+    touch(mission_id)
+    zd = _zone_dict(z)
     m.triggers._zones.remove(z)
-    return {"deleted": name}
+    return {"deleted": name, "zone": zd, "references_orphaned": refs}
 
 
 # --------------------------------------------------------------------------- #
@@ -371,9 +482,158 @@ def delete_goal(mission_id: str, coalition: str, index: int) -> dict[str, Any]:
     return {"deleted": gl.comment, "coalition": side}
 
 
+def _collect_flags_from_obj(obj: Any, out: set[int]) -> None:
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k == "flag":
+                if isinstance(v, int) and not isinstance(v, bool):
+                    out.add(v)
+                elif isinstance(v, str) and v.isdigit():
+                    out.add(int(v))
+            else:
+                _collect_flags_from_obj(v, out)
+    elif isinstance(obj, list):
+        for it in obj:
+            _collect_flags_from_obj(it, out)
+
+
+def _used_flags(m) -> set[int]:
+    used: set[int] = set()
+    for t in m.triggerrules.triggers:
+        for item in list(t.rules) + list(t.actions):
+            _collect_flags_from_obj(item.dict() if hasattr(item, "dict") else {}, used)
+    for gls in m.goals.goals.values():
+        for gl in gls:
+            for item in gl.rules:
+                _collect_flags_from_obj(item.dict() if hasattr(item, "dict") else {}, used)
+    return used
+
+
+_VALID_ATTRITION_CATS = frozenset({"plane", "helicopter", "vehicle", "ship", "static"})
+_TARGET_SIDES = {"blue": "blue", "red": "red", "neutrals": "neutrals", "neutral": "neutrals"}
+
+
 @mcp.tool()
-def add_coalition_attrition_goal(mission_id: str, coalition: str, enemy_groups: list[str],
-                                 score: int = 100, comment: str | None = None) -> dict[str, Any]:
-    """Attrition goal: points when all the listed enemy groups are destroyed."""
-    conds = [{"type": "GroupDead", "group": g} for g in enemy_groups]
-    return add_goal(mission_id, coalition, comment or f"Destroy {len(enemy_groups)} groups", score, conds)
+def add_coalition_attrition_goal(
+    mission_id: str,
+    coalition: str,
+    enemy_groups: list[str] | None = None,
+    score: int = 100,
+    comment: str | None = None,
+    percent: float = 100.0,
+    target_coalition: str | None = None,
+    categories: list[str] | None = None,
+    count_by: str = "unit",
+    counter_flag: int | None = None,
+) -> dict[str, Any]:
+    """Attrition goal for a coalition.
+
+    Specify either enemy_groups=[...] OR target_coalition='red'/'blue'/'neutrals' (with optional categories).
+    percent=100 with enemy_groups only builds a direct GroupDead goal (backward-compatible).
+    With percent < 100 or target_coalition/categories/counter_flag, creates per-unit or per-group
+    TriggerOnce counter triggers incrementing counter_flag and a FlagIsMore goal at ceil(percent% * total).
+    """
+    m = mission(mission_id)
+    side_key = coalition.lower()
+    if side_key not in _SIDES:
+        raise ValueError(f"Unknown coalition '{coalition}': blue, red, offline.")
+    side = _SIDES[side_key]
+    if isinstance(percent, bool) or not isinstance(percent, (int, float)) or not (0 < float(percent) <= 100):
+        raise ValueError(f"percent must be in (0, 100], got {percent!r}.")
+    percent_f = float(percent)
+    if isinstance(score, bool) or not isinstance(score, int) or not (-100 <= score <= 100):
+        raise ValueError(f"score must be an int in [-100, 100], got {score!r}.")
+    cby = count_by.lower()
+    if cby not in ("unit", "group"):
+        raise ValueError(f"count_by must be 'unit' or 'group', got {count_by!r}.")
+
+    has_groups = enemy_groups is not None
+    has_tc = target_coalition is not None
+    if has_groups == has_tc:
+        raise ValueError("Specify exactly one of enemy_groups or target_coalition.")
+    if has_groups and not enemy_groups:
+        raise ValueError("enemy_groups must be non-empty.")
+
+    norm_cats: set[str] | None = None
+    if categories is not None:
+        norm_cats = set()
+        for c in categories:
+            cl = str(c).lower()
+            if cl not in _VALID_ATTRITION_CATS:
+                raise ValueError(f"Invalid category '{c}': {sorted(_VALID_ATTRITION_CATS)}.")
+            norm_cats.add(cl)
+
+    if (
+        enemy_groups is not None
+        and percent_f == 100.0
+        and target_coalition is None
+        and categories is None
+        and counter_flag is None
+    ):
+        deduped = list(dict.fromkeys(enemy_groups))
+        conds = [{"type": "GroupDead", "group": g} for g in deduped]
+        return add_goal(mission_id, coalition, comment or f"Destroy {len(deduped)} groups", score, conds)
+
+    target_groups = []
+    if enemy_groups is not None:
+        for gn in dict.fromkeys(enemy_groups):
+            _s, _c, cat, g = find_group(m, gn)
+            if norm_cats is None or cat in norm_cats:
+                target_groups.append(g)
+    else:
+        tc_key = str(target_coalition).lower()
+        if tc_key not in _TARGET_SIDES:
+            raise ValueError(f"Unknown target_coalition '{target_coalition}': blue, red, neutrals.")
+        tc_side = _TARGET_SIDES[tc_key]
+        for s_side, _c, cat, g in iter_groups(m):
+            if s_side == tc_side and (norm_cats is None or cat in norm_cats):
+                target_groups.append(g)
+
+    if not target_groups:
+        raise ValueError("No matching target groups found for attrition goal.")
+
+    if cby == "unit":
+        targets = [("unit", u) for g in target_groups for u in g.units]
+    else:
+        targets = [("group", g) for g in target_groups]
+    if not targets:
+        raise ValueError("No targets found for attrition goal.")
+
+    used = _used_flags(m)
+    if counter_flag is not None:
+        if isinstance(counter_flag, bool) or not isinstance(counter_flag, int) or counter_flag < 1:
+            raise ValueError(f"counter_flag must be a positive integer, got {counter_flag!r}.")
+        if counter_flag in used:
+            raise ValueError(f"counter_flag {counter_flag} is already in use.")
+        flag = counter_flag
+    else:
+        flag = 1
+        while flag in used:
+            flag += 1
+
+    threshold = max(1, math.ceil(percent_f / 100.0 * len(targets)))
+    touch(mission_id)
+
+    for kind_t, obj in targets:
+        tr = triggers.TriggerOnce(triggers.Event.NoEvent, f"Attrition counter #{flag}: {obj.name}")
+        if kind_t == "unit":
+            tr.add_condition(condition.UnitDead(obj.id))
+        else:
+            tr.add_condition(condition.GroupDead(obj.id))
+        tr.add_action(action.IncreaseFlag(flag, 1))
+        m.triggerrules.triggers.append(tr)
+
+    goal_comment = comment or f"Destroy {percent_f:g}% of {len(targets)} {cby}(s)"
+    gl = goals.Goal(goal_comment, score)
+    gl.rules.append(condition.FlagIsMore(flag, threshold - 1))
+    getattr(m.goals, f"add_{side}")(gl)
+    gd = _goal_dict(side, len(m.goals.goals[side]) - 1, gl)
+    return {
+        **gd,
+        "counter_flag": flag,
+        "percent": percent_f,
+        "count_by": cby,
+        "total_targets": len(targets),
+        "threshold": threshold,
+        "triggers_added": len(targets),
+    }

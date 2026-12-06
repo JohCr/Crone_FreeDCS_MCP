@@ -141,7 +141,7 @@ _WP_TYPES = {
     "cone": ("Turning Point", PointAction.Cone),
     "diamond": ("Turning Point", PointAction.Diamond),
     "line_abreast": ("Turning Point", PointAction.LineAbreast),
-    "on_railroads": ("Turning Point", PointAction.OnRailroads),
+    "on_railroads": ("On Railroads", PointAction.OnRailroads),
     "land_refuel_rearm": ("LandingReFuAr", PointAction.LandingReFuAr),
     "vee": ("Turning Point", PointAction.Vee),
     "echelon_left": ("Turning Point", PointAction.EchelonLeft),
@@ -156,10 +156,8 @@ def _make_point(m, cat: str, g, position: dict, altitude_m: float | None, speed_
     ref = g.points[-1] if g.points else None
     if cat in ("plane", "helicopter"):
         if wp_type == "land" and airfield:
-            ap = _airport(m, airfield)
-            mp = MovingPoint(ap.position)
-            mp.type, mp.action, mp.airdrome_id = "Land", PointAction.Landing, ap.id
-            mp.alt, mp.speed = 0, (speed_kmh or 300) / 3.6
+            from .read import land_point
+            mp = land_point(m, airfield, speed_kmh)
         else:
             mp = MovingPoint(p)
             mp.alt = altitude_m if altitude_m is not None else (ref.alt if ref and ref.alt else 2000)
@@ -171,9 +169,17 @@ def _make_point(m, cat: str, g, position: dict, altitude_m: float | None, speed_
     else:
         mp = MovingPoint(p)
         mp.alt = 0
-        mp.speed = (speed_kmh or (20 if cat == "vehicle" else 30)) / 3.6
+        train = cat == "vehicle" and g.units and g.units[0].type == "Train"
+        if train:
+            mp.speed = (speed_kmh / 3.6) if speed_kmh else (ref.speed if ref and ref.speed else 20 / 3.6)
+            wp_type = "on_railroads"
+        else:
+            mp.speed = (speed_kmh or (20 if cat == "vehicle" else 30)) / 3.6
+            if wp_type is None and cat == "vehicle" and ref is not None and getattr(ref, "action", None) == PointAction.OnRoad:
+                wp_type = "on_road"
         t, a = _WP_TYPES.get(wp_type or "off_road", _WP_TYPES["off_road"])
         mp.type, mp.action = t, a
+    mp.ETA_locked = not bool(g.points)
     if name:
         mp.name = name
     return mp
@@ -186,7 +192,7 @@ def add_waypoint(mission_id: str, group_name: str, position: dict | None = None,
                  alt_type: str | None = None, airfield: str | None = None) -> list[dict[str, Any]]:
     """Append a waypoint (or insert it at index).
 
-    waypoint_type: turning_point, fly_over, land (with airfield), off_road, on_road, cone, diamond, line_abreast,
+    waypoint_type: turning_point, fly_over, land (with airfield = airfield, FARP or ship), off_road, on_road, cone, diamond, line_abreast,
     vee, echelon_left, echelon_right. alt_type: BARO or RADIO. Without altitude/speed: values of the previous one.
     """
     m = touch(mission_id)
@@ -199,8 +205,38 @@ def add_waypoint(mission_id: str, group_name: str, position: dict | None = None,
     if index is None:
         g.points.append(mp)
     else:
+        if index == 0:
+            mp.ETA_locked = True
+            if g.points:
+                g.points[0].ETA_locked = False
         g.points.insert(index, mp)
     return get_route(mission_id, group_name)
+
+
+def _resolve_rebase_target(m, airfield: str | None, airdrome_id: int | None,
+                           pad_group_id: int | None, pad_unit_id: int | None):
+    from ..core import iter_groups
+    from .read import _is_pad, _landing_site
+    if airfield is not None:
+        return _landing_site(m, airfield)
+    if airdrome_id is not None:
+        ap = m.terrain.airport_by_id(int(airdrome_id))
+        if ap is None:
+            raise ValueError(f"Airdrome ID {airdrome_id} not found.")
+        return "airport", ap
+    if pad_group_id is not None:
+        for _s, _c, pcat, pg in iter_groups(m):
+            if pg.id == int(pad_group_id) and pcat in ("static", "ship") and pg.units and _is_pad(pcat, pg.units[0]):
+                return "pad", (pcat, pg, pg.units[0])
+        raise ValueError(f"No FARP/carrier group found with id {pad_group_id}.")
+    if pad_unit_id is not None:
+        for _s, _c, pcat, pg in iter_groups(m):
+            if pcat in ("static", "ship"):
+                for pu in pg.units:
+                    if pu.id == int(pad_unit_id) and _is_pad(pcat, pu):
+                        return "pad", (pcat, pg, pu)
+        raise ValueError(f"No FARP/carrier unit found with id {pad_unit_id}.")
+    return None
 
 
 @mcp.tool()
@@ -208,14 +244,118 @@ def modify_waypoint(mission_id: str, group_name: str, index: int, position: dict
                     altitude_m: float | None = None, speed_kmh: float | None = None,
                     waypoint_type: str | None = None, name: str | None = None, alt_type: str | None = None,
                     eta_s: float | None = None, eta_locked: bool | None = None,
-                    speed_locked: bool | None = None) -> dict[str, Any]:
-    """Change a waypoint (index from 0). For ground groups, waypoint 0 also moves the units."""
-    m = touch(mission_id)
+                    speed_locked: bool | None = None, airfield: str | None = None,
+                    airdrome_id: int | None = None, pad_group_id: int | None = None,
+                    pad_unit_id: int | None = None, parking_ids: list[int] | None = None) -> dict[str, Any]:
+    """Change a waypoint (index from 0). For ground groups, waypoint 0 also moves the units.
+
+    For flights, passing airfield/airdrome_id/pad_group_id/pad_unit_id on waypoint 0 rebases the flight
+    (preserving route, tasks, payload, and group id); passing it on a later waypoint sets a Landing target.
+    """
+    from dcs import unit as dunit
+    from .flights import _slots
+    from .groups import _pad_capacity, _used_farp_pads
+    from .read import _check_pad_type
+
+    m = mission(mission_id)
     _s, _c, cat, g = find_group(m, group_name)
     try:
         p = g.points[index]
     except IndexError:
         raise ValueError(f"Index {index} does not exist (0..{len(g.points) - 1}).") from None
+
+    if altitude_m is not None and not (0 <= altitude_m <= 40000):
+        raise ValueError(f"altitude_m={altitude_m} out of Mission Editor range 0..40000 m.")
+    if waypoint_type and waypoint_type not in _WP_TYPES:
+        raise ValueError(f"Unknown waypoint_type '{waypoint_type}': {sorted(_WP_TYPES)}")
+
+    rebase_spec = None
+    if any(x is not None for x in (airfield, airdrome_id, pad_group_id, pad_unit_id)):
+        if cat not in ("plane", "helicopter"):
+            raise ValueError("Rebasing (airfield/airdrome_id/pad_group_id/pad_unit_id) only applies to flights.")
+        rebase_spec = _resolve_rebase_target(m, airfield, airdrome_id, pad_group_id, pad_unit_id)
+        kind, site_obj = rebase_spec
+        if kind == "pad":
+            pcat, _pg, pu = site_obj
+            _check_pad_type(pcat, pu, g.units[0].unit_type)
+            if index == 0 and pcat == "static":
+                cur_pad = getattr(p, "helipad_id", None)
+                used = _used_farp_pads(m, pu.id) - (len(g.units) if cur_pad == pu.id else 0)
+                cap = _pad_capacity(pu)
+                if used + len(g.units) > cap:
+                    raise ValueError(f"FARP '{pu.name}' only has {max(0, cap - used)} free pad(s) for {len(g.units)} aircraft.")
+        elif kind == "airport" and index == 0 and waypoint_type != "takeoff_runway":
+            ap = site_obj
+            if parking_ids is not None:
+                _slots(ap, g.units[0].unit_type, parking_ids, len(g.units), "cold")
+            elif getattr(p, "airdrome_id", None) != ap.id:
+                free = ap.free_parking_slots(g.units[0].unit_type)
+                if len(free) < len(g.units):
+                    raise ValueError(f"Not enough free parking spots at {ap.name} (need {len(g.units)}, free {len(free)}).")
+
+    touch(mission_id)
+    if rebase_spec is not None:
+        kind, site_obj = rebase_spec
+        if index == 0:
+            old_ap_id = getattr(p, "airdrome_id", None)
+            if old_ap_id and (kind != "airport" or site_obj.id != old_ap_id or parking_ids is not None or waypoint_type == "takeoff_runway"):
+                old_ap = m.terrain.airport_by_id(old_ap_id)
+                for u in g.units:
+                    if old_ap and getattr(u, "parking", None) is not None:
+                        old_ap.clear_parking_slot(u.parking)
+                    u.parking = u.parking_id = None
+            if kind == "airport":
+                ap = site_obj
+                p.airdrome_id = ap.id
+                p.helipad_id = None
+                p.link_unit = None
+                p.position = copy.copy(ap.position)
+                if waypoint_type == "takeoff_runway":
+                    for u in g.units:
+                        u.position = copy.copy(ap.position)
+                    p.type, p.action = _WP_TYPES["takeoff_runway"]
+                else:
+                    if parking_ids is not None:
+                        slots = _slots(ap, g.units[0].unit_type, parking_ids, len(g.units), "cold")
+                        for u, sl in zip(g.units, slots):
+                            u.set_parking(sl)
+                    elif old_ap_id != ap.id or any(getattr(u, "parking", None) is None for u in g.units):
+                        for u in g.units:
+                            sl = ap.free_parking_slot(u.unit_type)
+                            if sl is None:
+                                raise ValueError(f"No free parking spots at {ap.name}.")
+                            u.set_parking(sl)
+                    if waypoint_type:
+                        p.type, p.action = _WP_TYPES[waypoint_type]
+                    elif p.type not in ("TakeOffParking", "TakeOffParkingHot"):
+                        p.type, p.action = _WP_TYPES["takeoff_parking"]
+            else:
+                _pcat, _pg, pu = site_obj
+                p.airdrome_id = None
+                p.helipad_id = pu.id
+                p.link_unit = pu.id
+                p.position = copy.copy(pu.position)
+                for idx_u, u in enumerate(g.units):
+                    u.parking = u.parking_id = None
+                    u.position = mapping.Point(pu.position.x, pu.position.y + idx_u * 10, m.terrain)
+                if waypoint_type:
+                    p.type, p.action = _WP_TYPES[waypoint_type]
+                elif p.type not in ("TakeOffParking", "TakeOffParkingHot"):
+                    p.type, p.action = _WP_TYPES["takeoff_parking"]
+        else:
+            p.type, p.action = "Land", PointAction.Landing
+            if kind == "airport":
+                p.airdrome_id = site_obj.id
+                p.helipad_id = None
+                p.link_unit = None
+                p.position = copy.copy(site_obj.position)
+            else:
+                _pcat, _pg, pu = site_obj
+                p.airdrome_id = None
+                p.helipad_id = pu.id
+                p.link_unit = pu.id
+                p.position = copy.copy(pu.position)
+
     if position:
         newp = to_point(m, position)
         if index == 0 and cat in ("vehicle", "ship"):
@@ -223,17 +363,35 @@ def modify_waypoint(mission_id: str, group_name: str, index: int, position: dict
             for u in g.units:
                 u.position = mapping.Point(u.position.x + dx, u.position.y + dy, m.terrain)
         p.position = newp
+    alt_adv = None
+    spd_adv = None
     if altitude_m is not None:
+        if cat in ("plane", "helicopter") and g.units and g.units[0].skill in (dunit.Skill.Client, dunit.Skill.Player):
+            if altitude_m > 0 and index > 0:
+                alt_adv = f"Human-led flight waypoint set to {altitude_m} m; target designation uses waypoint altitude."
+        elif cat in ("vehicle", "ship"):
+            alt_adv = "Vehicle/ship waypoint altitude follows ground/sea surface in DCS."
         p.alt = altitude_m
     if speed_kmh is not None:
+        if cat in ("plane", "helicopter") and g.units:
+            max_spd = getattr(g.units[0].unit_type, "max_speed", None)
+            if max_spd and speed_kmh > max_spd:
+                spd_adv = f"Speed {speed_kmh} km/h exceeds {g.units[0].type} max_speed ({max_spd} km/h)."
         p.speed = speed_kmh / 3.6
-    if waypoint_type:
+    if waypoint_type and rebase_spec is None:
         p.type, p.action = _WP_TYPES[waypoint_type]
+    if eta_s is not None and eta_locked is None:
+        eta_locked = True
     for attr, val in (("name", name), ("alt_type", alt_type), ("ETA", eta_s), ("ETA_locked", eta_locked),
                       ("speed_locked", speed_locked)):
         if val is not None:
             setattr(p, attr, val)
-    return get_route(mission_id, group_name)[index]
+    res = get_route(mission_id, group_name)[index]
+    if alt_adv:
+        res["altitude_advisories"] = [alt_adv]
+    if spd_adv:
+        res["speed_advisories"] = [spd_adv]
+    return res
 
 
 @mcp.tool()

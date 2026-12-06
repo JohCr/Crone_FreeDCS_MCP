@@ -54,7 +54,7 @@ def get_mission_info(mission_id: str) -> dict[str, Any]:
         "briefing_full": {"description": str(m.description_text()), "blue_task": str(m.description_bluetask_text()),
                           "red_task": str(m.description_redtask_text())},
         "goals": {k: len(v) for k, v in m.goals.goals.items()},
-        "resources": [str(k.key) for k in m.map_resource.get_resource_keys()],
+        "resources": [str(k.key) for k in m.map_resource.get_resource_keys()] if "DEFAULT" in m.map_resource.files else [],
         "required_modules": jsonable(m.required_modules or {}),
     }
 
@@ -156,7 +156,13 @@ def get_route(mission_id: str, group_name: str) -> list[dict[str, Any]]:
 @mcp.tool()
 def list_unit_types(category: str, contains: str | None = None, flyable_only: bool = False,
                     limit: int = 300) -> list[dict[str, Any]]:
-    """Known type IDs: plane, helicopter, vehicle, ship, static. With the default task for aircraft."""
+    """Known type IDs: plane, helicopter, vehicle, ship, static, train. With the default task for aircraft;
+    'train' lists the locomotives and wagons add_train takes."""
+    if category == "train":
+        from ..core import RAILWAY_CARS
+        vm = unit_maps()["vehicle"]
+        return [{"id": k, "name": vm[k].name, "kind": kind} for k, kind in sorted(RAILWAY_CARS.items())
+                if not contains or contains.lower() in (k + " " + vm[k].name).lower()][:limit]
     table = unit_maps()[category]
     out = []
     for tid, t in sorted(table.items()):
@@ -202,6 +208,65 @@ def _airport(m, airfield: str | int):
     if len(hits) == 1:
         return next(a for a in m.terrain.airport_list() if a.name == hits[0])
     raise ValueError(f"Airfield '{airfield}' not found. Similar: {hits[:10]}")
+
+
+def _is_pad(cat: str, u) -> bool:
+    if cat == "static":
+        return "FARP" in u.type or "Helipad" in u.type or "FARP" in type(u).__name__ or "Invisible" in u.type
+    if cat == "ship":
+        t = unit_maps()["ship"].get(u.type)
+        return t is not None and bool(getattr(t, "helicopter_num", 0) or getattr(t, "plane_num", 0))
+    return False
+
+
+def _pad(m, name: str):
+    """FARP/helipad static or ship with a deck, by unit or group name. Returns (cat, group, unit) or None."""
+    low = str(name).lower()
+    for _s, _c, cat, g in iter_groups(m):
+        if cat not in ("static", "ship"):
+            continue
+        for u in g.units:
+            if (str(u.name).lower() == low or str(g.name).lower() == low) and _is_pad(cat, u):
+                return cat, g, u
+    return None
+
+
+def _landing_site(m, name: str):
+    """Airfield (('airport', ap)) or FARP/ship pad (('pad', (cat, group, unit))) for starts and landings."""
+    pad = _pad(m, name)
+    if pad:
+        return "pad", pad
+    try:
+        return "airport", _airport(m, name)
+    except ValueError as e:
+        raise ValueError(f"{e} No FARP/helipad/ship with a deck named '{name}' either (list_helipads).") from None
+
+
+def _check_pad_type(cat: str, u, aircraft) -> None:
+    if aircraft.helicopter:
+        return
+    plane_ok = cat == "ship" and getattr(unit_maps()["ship"].get(u.type), "plane_num", 0)
+    if not plane_ok:
+        raise ValueError(f"{aircraft.id} is a plane and cannot use '{u.name}' ({u.type}): only carriers take planes.")
+
+
+def land_point(m, site: str, speed_kmh: float | None = None):
+    """'Land' waypoint at an airfield or on a FARP/ship pad."""
+    from dcs.point import MovingPoint, PointAction, PointProperties
+    kind, obj = _landing_site(m, site)
+    if kind == "airport":
+        mp = MovingPoint(obj.position)
+        mp.airdrome_id = obj.id
+    else:
+        _cat, _g, u = obj
+        mp = MovingPoint(u.position)
+        mp.helipad_id = u.id
+        mp.link_unit = u.id
+    mp.type, mp.action = "Land", PointAction.Landing
+    mp.alt, mp.speed = 0, (speed_kmh or 300) / 3.6
+    mp.ETA_locked = False
+    mp.properties = PointProperties()
+    return mp
 
 
 @mcp.tool()

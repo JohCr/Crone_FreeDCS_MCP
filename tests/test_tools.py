@@ -80,7 +80,7 @@ def main() -> int:
     s("modify_group", groups.modify_group, "Armor 2", late_activation=True, hidden=True)
     s("modify_unit", groups.modify_unit, "Armor-1" if False else read.get_group(mid, "Armor")["units"][0]["name"],
       heading_deg=90)
-    s("make_troop_transport", groups.make_troop_transport, "Armor 2")
+    s("set_transportable", groups.set_transportable, "Armor 2")
     s("add_template_group", groups.add_template_group, "SA-6 SAM Battery", "Russia", {"lat": 42.35, "lon": 42.9})
     for k in ("sa2", "sa3", "sa5", "sa10", "sa11", "hawk", "patriot", "nasams", "rapier"):
         side = "USA" if k in ("hawk", "patriot", "nasams", "rapier") else "Russia"

@@ -54,5 +54,20 @@ ok("land near water", terrain.find_land_near(mid, west)["found"])
 ok("clear spot", terrain.find_clear_spot(mid, {"x": c.x + 8000, "y": c.y})["found"])
 ok("stats", terrain.terrain_stats(mid, {"x": c.x, "y": c.y}, 1000)["elevation"]["max"] > 490)
 ok("tiles", len(terrain.list_terrain_tiles()) == 1)
+from dcs_mcp_local.tools import sites  # noqa: E402
+try:
+    sites.create_sa6_site(mid, "Russia", {"x": c.x, "y": c.y + 2100}, slope_threshold_deg=5)
+    steep = False
+except ValueError as e:
+    steep = "too steep" in str(e)
+ok("sam site refused on the hill flank", steep)
+flat = sites.create_sa6_site(mid, "Russia", {"x": c.x + 8000, "y": c.y}, slope_threshold_deg=5)
+ok("sam site on flat ground", flat["terrain"]["available"] and flat["terrain"]["max_slope_deg"] < 5, flat["terrain"])
+try:
+    sites.create_ewr(mid, "Russia", {"x": c.x, "y": y0 + 500})
+    wet = False
+except ValueError as e:
+    wet = "on water" in str(e)
+ok("ewr refused on water (tile surface)", wet)
 print(f"{sum(checks)}/{len(checks)} ok")
 sys.exit(0 if all(checks) else 1)

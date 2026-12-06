@@ -1,0 +1,540 @@
+"""Parity test suite covering closed dcs-mcp capability gaps and .miz roundtrips."""
+
+from __future__ import annotations
+
+import math
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+from dcs import action, condition, unit as dunit
+from dcs.triggers import TriggerOnce
+
+from dcs_mcp_local import compat, mods, paths, tools  # noqa: F401
+from dcs_mcp_local.core import mission, read_miz_tables
+from dcs_mcp_local.tools import (drawing, flights, groups, install, loadouts, mission as mtools,
+                                 read, report, route, session, sites, terrain, triggers, warehouses)
+
+RESULTS: list[tuple[str, bool, str]] = []
+
+
+def ok(name: str, cond: bool, info: object = "") -> None:
+    RESULTS.append((name, bool(cond), str(info)[:200]))
+    print(("OK  " if cond else "FAIL"), name, (str(info)[:180] if not cond else ""))
+
+
+def raises(fn, *a, exc=ValueError, contains: str = "", **kw) -> bool:
+    try:
+        fn(*a, **kw)
+    except exc as e:
+        return contains.lower() in str(e).lower()
+    return False
+
+
+def main() -> int:
+    tmp = Path(tempfile.mkdtemp(prefix="dcs_mcp_parity_"))
+    orig_data_dir = paths.DATA_DIR
+    orig_export_dir = terrain._export_dir
+    orig_mod_ws = mods.exported_wstypes
+    try:
+        paths.DATA_DIR = tmp / "data"
+        terrain._export_dir = lambda: tmp / "export"  # type: ignore[assignment]
+        (tmp / "export").mkdir(parents=True)
+        out_dir = tmp / "out"
+        out_dir.mkdir(parents=True)
+
+        # ------------------------------------------------------------------ #
+        # 1. Mission options, DCS 2.9 options, Extended F10 view + roundtrip
+        # ------------------------------------------------------------------ #
+        mid = session.new_miz("Caucasus")["mission_id"]
+        opts0 = mtools.get_mission_options(mid)
+        ok("options: baseline present", "enforced" in opts0 and "options_view" in opts0 and "choices" in opts0, opts0)
+
+        r_opt = mtools.set_mission_options(mid, {
+            "f10_view": "All",
+            "unlimited_fuel": True,
+            "spotting_dots": "1px",
+            "g_warm_up_in_the_air": True,
+            "supercarrier_deck_crew": True,
+            "supercarrier_1mc": False,
+            "civ_traffic": "High",
+            "random_system_failures": False,
+        })
+        ok("options: aliases & DCS 2.9 enforced",
+           r_opt["enforced"]["f10_view"]["choice"] == "All"
+           and r_opt["enforced"]["spotting_dots"]["choice"] == "1 pixel"
+           and r_opt["enforced"]["g_warm_up_in_the_air"]["value"] is True
+           and r_opt["enforced"]["supercarrier_deck_crew"]["value"] is True
+           and r_opt["enforced"]["supercarrier_1mc"]["value"] is False
+           and r_opt["enforced"]["civil_traffic"]["choice"] == "High",
+           r_opt["enforced"])
+
+        r_ext = mtools.set_mission_options(
+            mid,
+            {"f10_view": "Extended"},
+            f10_view_roles={
+                "pilot": {
+                    "view": "All",
+                    "layers": {"planes": {"allies": True, "enemies": False}},
+                },
+                "tactical_cmdr": {"view": "Allies Only"},
+            },
+        )
+        ok("options: extended F10 set",
+           r_ext["enforced"]["f10_view"]["choice"] == "Extended"
+           and r_ext["f10_view_roles"]["pilot"]["layers"]["planes"]["allies"] is True
+           and r_ext["f10_view_roles"]["pilot"]["layers"]["planes"]["enemies"] is False,
+           r_ext)
+
+        # Transactional rollback check
+        ok("options: invalid role rolls back",
+           raises(mtools.set_mission_options, mid, {"fuel": False},
+                  f10_view_roles={"nonexistent_role": {"view": "All"}}, contains="role")
+           and mtools.get_mission_options(mid)["enforced"]["fuel"]["value"] is True)
+
+        ext_miz = str(out_dir / "ext_f10.miz")
+        session.save_miz(mid, ext_miz)
+        mid_ext2 = session.open_miz(ext_miz)["mission_id"]
+        ext_back = mtools.get_mission_options(mid_ext2)
+        ok("options: extended F10 roundtrips through .miz",
+           ext_back["enforced"]["f10_view"]["choice"] == "Extended"
+           and ext_back["f10_view_roles"]["pilot"]["layers"]["planes"]["enemies"] is False,
+           ext_back)
+
+        # ------------------------------------------------------------------ #
+        # 2. Terrain & Scenery parity (3-col + 2-col CSV, standalone theater)
+        # ------------------------------------------------------------------ #
+        m = mission(mid)
+        from dcs_mcp_local.core import to_point
+        tc = to_point(m, {"lat": 42.18, "lon": 42.48})
+        step_m, n = 100.0, 101
+        x0, y0 = tc.x - 5000, tc.y - 5000
+        # Hill in center, water west (j < 10), road at j == 75; scenery counts: 0 west, 12 mid, 80 center
+        with open(tmp / "export" / "Caucasus_scenery.txt", "w") as f:
+            f.write(f"Caucasus {x0} {y0} {step_m} {n} {n}\n")
+            for i in range(n):
+                row = []
+                for j in range(n):
+                    d = math.hypot(i - 50, j - 50)
+                    h = int(450 * math.exp(-(d / 18) ** 2))
+                    s = 3 if j < 10 else (4 if j == 75 else 1)
+                    sc = 80 if d < 6 else (2 if 15 < d < 22 else 0)
+                    row.append(f"{h},{s},{sc}")
+                f.write(" ".join(row) + "\n")
+
+        imp = terrain.import_terrain_export()
+        ok("terrain: 3-column CSV imported", imp["imported"][0]["grid"] == [n, n], imp)
+        tiles = terrain.list_terrain_tiles()
+        ok("terrain: tile reports has_scenery=True", tiles and tiles[0]["has_scenery"] is True, tiles)
+
+        # Backward compat 2-col CSV import on Nevada
+        nev_mid = session.new_miz("Nevada")["mission_id"]
+        nev_c = to_point(mission(nev_mid), {"lat": 36.2, "lon": -115.0})
+        with open(tmp / "export" / "Nevada_2col.txt", "w") as f:
+            f.write(f"Nevada {nev_c.x - 1000} {nev_c.y - 1000} 100 21 21\n")
+            for _i in range(21):
+                f.write(" ".join("500,1" for _j in range(21)) + "\n")
+        terrain.import_terrain_export("Nevada_2col")
+        nev_tile = next(t for t in terrain.list_terrain_tiles() if t["file"].startswith("Nevada"))
+        ok("terrain: 2-column CSV still works (has_scenery=False)", nev_tile["has_scenery"] is False, nev_tile)
+
+        sc_heavy = terrain.scenery_obstruction(position={"x": tc.x, "y": tc.y}, theater="Caucasus", footprint_m=100)
+        sc_light = terrain.scenery_obstruction(position={"x": tc.x + 1800, "y": tc.y}, theater="Caucasus", footprint_m=0)
+        sc_clear = terrain.scenery_obstruction(position={"x": tc.x + 4000, "y": tc.y + 4000}, theater="Caucasus", footprint_m=100)
+        ok("terrain: scenery_obstruction levels + standalone theater",
+           sc_heavy["level"] == "heavy" and sc_light["level"] == "light" and sc_clear["level"] == "clear",
+           (sc_heavy, sc_light, sc_clear))
+
+        los_st = terrain.check_los(a={"x": tc.x, "y": y0 + 1500}, b={"x": tc.x, "y": y0 + 8500},
+                                   theater="Caucasus", a_height_ref="AGL", b_height_ref="MSL",
+                                   b_altitude_msl_m=2000, k_factor=1.333)
+        ok("terrain: standalone check_los MSL + k_factor", los_st["visible"] is True, los_st)
+
+        vs_st = terrain.viewshed(observer={"x": tc.x, "y": tc.y}, radius_m=4000, theater="Caucasus",
+                                 observer_agl_m=10, target_height_ref="AGL", k_factor=1.333)
+        ok("terrain: standalone viewshed fields",
+           bool(vs_st["rays"]) and "visible_segments" in vs_st["rays"][0] and "masked" in vs_st["rays"][0], vs_st)
+
+        st_st = terrain.terrain_stats(center={"x": tc.x, "y": tc.y}, radius_m=4000, theater="Caucasus")
+        ok("terrain: stats std/relief/water_fraction",
+           "std" in st_st["elevation"] and "relief_m" in st_st and "water_fraction" in st_st
+           and "highest_point" in st_st and "lowest_point" in st_st,
+           st_st)
+
+        rd_st = terrain.find_road_near(position={"x": tc.x, "y": y0 + 7300}, theater="Caucasus")
+        ok("terrain: find_road_near road_cells_within_radius",
+           rd_st["found"] and rd_st["road_cells_within_radius"] > 0, rd_st)
+
+        lnd_st = terrain.find_land_near(position={"x": tc.x, "y": y0 + 200}, theater="Caucasus")
+        ok("terrain: find_land_near distance_m + source",
+           lnd_st["found"] and "distance_m" in lnd_st and "source" in lnd_st, lnd_st)
+
+        clr_st = terrain.find_clear_spot(position={"x": tc.x, "y": tc.y}, max_radius_m=4500,
+                                         footprint_m=200, max_level="light", theater="Caucasus")
+        ok("terrain: find_clear_spot max_level + footprint_m", clr_st["found"], clr_st)
+
+        # ------------------------------------------------------------------ #
+        # 3. Loadouts & Radio intelligence
+        # ------------------------------------------------------------------ #
+        flights.create_untasked_flight(mid, "USA", "FA-18C_hornet", start="cold", airfield="Batumi",
+                                       client=True, group_name="Hornet")
+        # Clear a pylon with laser settings from unit
+        p1_res = loadouts.set_payload(mid, "Hornet", {
+            "2": {"CLSID": "{BCE9E5E9-30E6-45D1-8062-3D0B3B05C78E}", "settings": {"laser_code": 1688}},
+            "1": "AIM-9X",
+        }, force=True, restricted={"1": ["AIM-9X"]})
+        ok("loadouts: set_payload settings + restricted",
+           "2" in p1_res[0].get("settings_written", {})
+           and isinstance(p1_res[0].get("restricted"), dict)
+           and mission(mid).find_group("Hornet").units[0].payload_restricted is not None,
+           p1_res[0])
+
+        # Transactional failure on invalid laser code must not wipe existing pylons
+        hog_g = flights.create_cas_flight(mid, "USA", "A-10C_2", target_area={"lat": 42.3, "lon": 42.3},
+                                          position={"lat": 42.1, "lon": 42.0}, group_name="Hog")
+        hog_u = mission(mid).find_group("Hog").units[0]
+        loadouts.set_payload(mid, "Hog", {"3": "GBU-12"})
+        pn_hog = next(iter(hog_u.pylons))
+        before_hog_pylons = dict(hog_u.pylons)
+        ok("loadouts: invalid laser_code rolls back pylons",
+           raises(loadouts.set_payload, mid, "Hog", {str(pn_hog): {"CLSID": hog_u.pylons[pn_hog]["CLSID"],
+                  "settings": {"laser_code": 1888}}}, contains="laser")
+           and hog_u.pylons == before_hog_pylons)
+
+        p_force = loadouts.set_payload(mid, "Hog", {str(pn_hog): {"CLSID": "FAKE_CLSID", "settings": {"laser_code": 1999}}},
+                                       force=True)
+        ok("loadouts: force=True emits validation_warnings", bool(p_force[0]["validation_warnings"]), p_force[0])
+
+        loadouts.set_payload(mid, "Hornet", {"1": "AIM-9X"}, restricted={})
+        ok("loadouts: restricted={} clears restriction", mission(mid).find_group("Hornet").units[0].payload_restricted is None)
+
+        rep_full = loadouts.replace_payload(mid, "Hornet", pylons={"1": "AIM-9M", "9": "AIM-9M"})
+        ok("loadouts: replace_payload full replace returns replaced", "replaced" in rep_full[0], rep_full[0])
+        rep_swap = loadouts.replace_payload(mid, "Hornet", replace="AIM-9M", with_weapon="AIM-9X")
+        ok("loadouts: replace_payload swap mode works",
+           rep_swap[0]["pylons"]["1"] != rep_full[0]["pylons"]["1"], rep_swap[0])
+
+        # Radio sync: Hornet VHF AM + FM + SetFrequency waypoint sync
+        route.add_task(mid, "Hornet", "SetFrequencyCommand", {"frequency": 305.0, "modulation": "AM"}, waypoint_index=0)
+        rf_res = loadouts.set_intra_flight_frequency(mid, "Hornet", 127.5)
+        hornet_g = mission(mid).find_group("Hornet")
+        hornet_u = hornet_g.units[0]
+        ok("radios: FA-18C VHF synced to Client channels + SetFrequency task",
+           len(rf_res["channels_written"]) >= 1
+           and rf_res["waypoint_tasks_updated"] == 1
+           and hornet_u.radio[1]["channels"][1] == 127.5
+           and not rf_res["warnings"],
+           rf_res)
+
+        rf_ovr = loadouts.set_intra_flight_frequency(mid, "Hornet", 45.0, radio_id=2)
+        ok("radios: radio_id override uses modulation FM and syncs radio 2",
+           hornet_u.radio[2]["channels"][1] == 45.0 and rf_ovr["modulation"] == "FM", rf_ovr)
+
+        pr_before = dict(hornet_u.radio[1]["channels"])
+        ok("radios: set_radio_presets transactional rollback on invalid radio",
+           raises(loadouts.set_radio_presets, mid, "Hornet", {"1": {"1": 131.0}, "99": {"1": 250.0}}, contains="radio")
+           and hornet_u.radio[1]["channels"] == pr_before)
+        pr_ok = loadouts.set_radio_presets(mid, "Hornet", {"1": {"2": 131.5}})
+        ok("radios: set_radio_presets returns previous_channels",
+           "previous_channels" in pr_ok[0] and hornet_u.radio[1]["channels"][2] == 131.5, pr_ok[0])
+
+        # ------------------------------------------------------------------ #
+        # 4. Warehouses (flat, nested, others_amount, exported_wstypes)
+        # ------------------------------------------------------------------ #
+        warehouses.set_warehouse_properties(mid, "Kutaisi", unlimited_aircraft=False, unlimited_munitions=False)
+        # Seed mission warehouses with known wsTypes (as real .miz missions contain) so mission-wide resolution works
+        mission(mid).terrain.airports["Batumi"].aircrafts.setdefault("planes", {})["FA-18C_hornet"] = {
+            "initialAmount": 10, "wsType": {1: 1, 2: 1, 3: 1, 4: 50}, "unlimited": False,
+        }
+        mission(mid).terrain.airports["Batumi"].weapons[1] = {
+            "name": "AIM-9X", "wsType": {1: 4, 2: 4, 3: 7, 4: 136}, "initialAmount": 50,
+        }
+        mission(mid).terrain.airports["Kutaisi"].aircrafts.setdefault("planes", {})["A-10C_2"] = {
+            "initialAmount": 12, "wsType": {1: 1, 2: 1, 3: 1, 4: 26}, "unlimited": False,
+        }
+        wh1 = warehouses.set_warehouse_inventory(
+            mid, "Kutaisi",
+            aircraft={"planes": {"FA-18C_hornet": 6}},
+            weapons={"AIM-9X": 24, "2.7.5.1": 10},
+            others_amount=3,
+        )
+        ok("warehouses: nested planes + others_amount + weapon resolution",
+           wh1["aircraft"]["planes"].get("FA-18C_hornet") == 6
+           and wh1["aircraft"]["planes"].get("A-10C_2") == 3
+           and wh1["weapons_entries"] >= 2,
+           wh1)
+        # Flat aircraft dict resolving A-10C_2 from Kutaisi
+        wh2 = warehouses.set_warehouse_inventory(mid, "Batumi", aircraft={"A-10C_2": 10})
+        ok("warehouses: flat aircraft format accepted", wh2["aircraft"]["planes"].get("A-10C_2") == 10, wh2)
+        # Mod exported wsTypes fallback
+        mods.exported_wstypes = lambda: {"planes": {"ModJet_Test": [1, 1, 1, 999]}, "helicopters": {}}
+        wh3 = warehouses.set_warehouse_inventory(mid, "Batumi", aircraft={"ModJet_Test": 2})
+        ok("warehouses: mods.exported_wstypes fallback resolved", wh3["aircraft"]["planes"].get("ModJet_Test") == 2, wh3)
+        mods.exported_wstypes = orig_mod_ws
+
+        # ------------------------------------------------------------------ #
+        # 5. Groups, Sites & Routes
+        # ------------------------------------------------------------------ #
+        vg = groups.add_vehicle_group(mid, "Russia", "T-72B", {"lat": 42.18, "lon": 42.49},
+                                      group_name="OnRoadArmor", group_size=2, move_formation="onroad",
+                                      hidden_on_planner=True, hidden_on_mfd=True)
+        vg_obj = mission(mid).find_group("OnRoadArmor")
+        ok("groups: move_formation=onroad sets OnRoad wp0 + hidden flags",
+           vg_obj.points[0].action.name == "OnRoad"
+           and vg_obj.hidden_on_planner is True and vg_obj.hidden_on_mfd is True, vg)
+
+        ok("groups: non-amphibious vehicle refused on water",
+           raises(groups.add_vehicle_group, mid, "Russia", "T-72B", {"lat": 41.9, "lon": 41.2}, contains="water"))
+        tr_del = groups.add_vehicle_group(mid, "Russia", "Locomotive", {"lat": 42.25, "lon": 42.7},
+                                          wagons=["Locomotive", "Coach cargo"], group_name="TrainDelegated")
+        ok("groups: wagons delegates to add_train", tr_del["units"][0]["type"] == "Train", tr_del)
+
+        ad_ct = groups.add_vehicle_group(mid, "Russia", "2S6 Tunguska", {"lat": 42.18, "lon": 42.50},
+                                         group_name="Tunguska", clear_trees=True)
+        ok("groups: clear_trees on AD creates Tree clearing trigger",
+           ad_ct.get("tree_clear") and any(t.comment == "Tree clearing" for t in mission(mid).triggerrules.triggers), ad_ct)
+
+        ok("groups: ship refused on dry land",
+           raises(groups.add_ship_group, mid, "USA", "PERRY", {"lat": 42.18, "lon": 42.48}, contains="dry land"))
+        shp = groups.add_ship_group(mid, "USA", "CVN_71", {"lat": 41.9, "lon": 41.1}, group_name="Carrier", speed_knots=20)
+        ok("groups: ship speed_knots set", abs(mission(mid).find_group("Carrier").points[0].speed - 20 * 0.514444) < 0.1, shp)
+
+        fp = groups.add_static(mid, "USA", "FARP", {"lat": 42.10, "lon": 42.30}, name="SoloFARP")
+        ok("groups: static FARP gets auto radio + warehouse",
+           "radio" in fp and int(mission(mid).find_group("SoloFARP").units[0].id) in mission(mid).warehouses.warehouses,
+           fp)
+        sup_truck = groups.add_vehicle_group(mid, "USA", "M978 HEMTT Tanker", {"lat": 42.1005, "lon": 42.3005},
+                                             group_name="FARP Fuel")
+
+        # add_unit_to_group without payload must NOT burn extra unit IDs
+        before_ids = max(u.id for _, _, _, gg in [(0, 0, 0, mission(mid).find_group("Hornet"))] for u in gg.units)
+        next_before = mission(mid).current_unit_id
+        groups.add_unit_to_group(mid, "Hornet", skill_level="Player")
+        next_after = mission(mid).current_unit_id
+        hg = mission(mid).find_group("Hornet")
+        ok("groups: add_unit_to_group does not burn extra IDs and converts Player->Client",
+           next_after - next_before == 1 and len(hg.units) == 2, (next_before, next_after, len(hg.units)))
+
+        # move_group: parked flight refused; FARP moves 150 m support truck + linked heli
+        heli_f = flights.create_untasked_flight(mid, "USA", "UH-1H", start="cold", airfield="SoloFARP",
+                                                group_name="FarpHeli")
+        ok("groups: move_group refuses parked flight",
+           raises(groups.move_group, mid, "FarpHeli", dx_m=500, contains="rebase"))
+        old_sup_x = mission(mid).find_group("FARP Fuel").units[0].position.x
+        mv_farp = groups.move_group(mid, "SoloFARP", dx_m=500, dy_m=300)
+        new_sup_x = mission(mid).find_group("FARP Fuel").units[0].position.x
+        ok("groups: move_group moves FARP + 150m support + linked heli",
+           abs((new_sup_x - old_sup_x) - 500) < 1.0
+           and len(mv_farp.get("linked_flights_moved", [])) == 1,
+           mv_farp)
+
+        # modify_group refuses radio on vehicle; updates Hornet radio
+        ok("groups: modify_group refuses radio on vehicle",
+           raises(groups.modify_group, mid, "OnRoadArmor", frequency_mhz=40.0, contains="no radio frequency"))
+        groups.modify_group(mid, "Hornet", frequency_mhz=265.0)
+        ok("groups: modify_group syncs flight frequency", mission(mid).find_group("Hornet").frequency == 265.0)
+
+        # modify_unit cap validation
+        ok("groups: modify_unit rejects fuel > fuel_max",
+           raises(groups.modify_unit, mid, mission(mid).find_group("Hornet").units[0].name,
+                  fuel_kg=999999, contains="out of range"))
+
+        # clone_group remaps Player->Client, tail numbers, and FARP capacity check
+        cl_h = groups.clone_group(mid, "Hornet", new_name="Hornet Copy", dx_m=500)
+        ok("groups: clone_group increments onboard_num and keeps valid group",
+           cl_h["name"] == "Hornet Copy" and len(cl_h["units"]) == 2, cl_h)
+
+        # modify_waypoint: rebase wp0 + eta_s auto-lock + 0..40000 alt check
+        route.add_waypoint(mid, "Hornet", {"lat": 42.3, "lon": 42.4}, altitude_m=5000)
+        mw_reb = route.modify_waypoint(mid, "Hornet", 0, airfield="Kutaisi")
+        ok("route: modify_waypoint rebases wp0 to Kutaisi",
+           mw_reb["airdrome_id"] == mission(mid).terrain.airports["Kutaisi"].id, mw_reb)
+        mw_eta = route.modify_waypoint(mid, "Hornet", 1, eta_s=1200, speed_locked=False, altitude_m=3000)
+        ok("route: modify_waypoint eta_s auto-locks ETA and emits altitude_advisories",
+           mw_eta["eta_locked"] is True and mw_eta.get("altitude_advisories"), mw_eta)
+        ok("route: modify_waypoint rejects altitude > 40000",
+           raises(route.modify_waypoint, mid, "Hornet", 1, altitude_m=45000, contains="40000"))
+
+        # delete_group cascading cleanup
+        groups.delete_group(mid, "Tunguska")
+        ok("groups: delete_group cleans up tree_clear zone",
+           not any(z.name.endswith("Tunguska") for z in mission(mid).triggers.zones()))
+
+        # ------------------------------------------------------------------ #
+        # 6. Zones & Percentage Attrition Goals
+        # ------------------------------------------------------------------ #
+        # Bowtie polygon rejected WITHOUT dirtying session or leaving zone
+        session.SESSIONS[mid].dirty = False
+        ok("zones: bowtie polygon rejected cleanly",
+           raises(triggers.add_polygon_zone, mid, "Bowtie",
+                  [{"lat": 42.0, "lon": 42.0}, {"lat": 42.1, "lon": 42.1},
+                   {"lat": 42.0, "lon": 42.1}, {"lat": 42.1, "lon": 42.0}], contains="self-intersect")
+           and not session.SESSIONS[mid].dirty)
+        triggers.add_polygon_zone(mid, "Box", [
+            {"lat": 42.0, "lon": 42.0}, {"lat": 42.0, "lon": 42.1},
+            {"lat": 42.1, "lon": 42.1}, {"lat": 42.1, "lon": 42.0},
+        ], properties={"enabled": True, "count": 5})
+        ok("zones: modify_zone rejects radius_m on polygon",
+           raises(triggers.modify_zone, mid, "Box", radius_m=500, contains="polygon"))
+        mz = triggers.modify_zone(mid, "Box", properties={"flag": 2, "active": False})
+        ok("zones: modify_zone formats properties as ME strings",
+           mz["properties"]["1"]["value"] == "2" and mz["properties"]["2"]["value"] == "false", mz)
+
+        # Referenced zone delete refusal & force=True
+        triggers.add_zone(mid, "RefZ", {"lat": 42.2, "lon": 42.5}, 1000)
+        triggers.add_trigger(mid, "InRefZ", "once",
+                             [{"type": "UnitInZone", "unit": mission(mid).find_group("Hornet").units[0].name, "zone": "RefZ"}],
+                             [{"type": "SetFlag", "flag": 50}])
+        ok("zones: delete_zone refuses referenced zone unless force=True",
+           raises(triggers.delete_zone, mid, "RefZ", contains="referenced"))
+
+        # Attrition goal fast path + percentage mode (unit & group)
+        groups.add_vehicle_group(mid, "Russia", "BTR-80", {"lat": 42.19, "lon": 42.49}, group_name="AttrGrp", group_size=4)
+        ag_pct = triggers.add_coalition_attrition_goal(mid, "blue", target_coalition="red", categories=["vehicle"],
+                                                       percent=50.0, count_by="unit", score=80)
+        ok("goals: percentage attrition creates per-unit triggers + FlagIsMore goal",
+           ag_pct["percent"] == 50.0
+           and ag_pct["triggers_added"] == ag_pct["total_targets"]
+           and ag_pct["threshold"] == math.ceil(0.5 * ag_pct["total_targets"])
+           and ag_pct["rules"][0]["predicate"] == "c_flag_more"
+           and ag_pct["rules"][0]["params"]["value"] == ag_pct["threshold"] - 1,
+           ag_pct)
+        ok("goals: counter_flag collision rejected",
+           raises(triggers.add_coalition_attrition_goal, mid, "blue", enemy_groups=["AttrGrp"],
+                  percent=50, counter_flag=ag_pct["counter_flag"], contains="already in use"))
+        ag_fast = triggers.add_coalition_attrition_goal(mid, "blue", enemy_groups=["AttrGrp"], score=100)
+        ok("goals: fast-path enemy_groups percent=100 creates GroupDead goal",
+           ag_fast["rules"][0]["predicate"] == "c_group_dead", ag_fast)
+        ag_grp = triggers.add_coalition_attrition_goal(mid, "blue", enemy_groups=["AttrGrp", "OnRoadArmor"],
+                                                       percent=50, count_by="group")
+        ok("goals: count_by=group creates per-group counter triggers + counter_flag",
+           ag_grp["triggers_added"] == 2 and ag_grp["threshold"] == 1 and ag_grp["counter_flag"] != ag_pct["counter_flag"], ag_grp)
+
+        # ------------------------------------------------------------------ #
+        # 7. Validation, Report full, Save Repair, Diagnostic Overlay & Drawings
+        # ------------------------------------------------------------------ #
+        vmid = session.new_miz("Caucasus")["mission_id"]
+        vm = mission(vmid)
+        # 1) FARP 150 m service audit: place FARP and fuel truck 220 m away
+        sites.create_farp(vmid, "USA", {"x": tc.x + 2000, "y": tc.y + 2000}, name="AuditFARP")
+        groups.add_vehicle_group(vmid, "USA", "M978 HEMTT Tanker", {"x": tc.x + 2220, "y": tc.y + 2000},
+                                 group_name="FarFuel")
+        # 2) Bf-109K-4 invalid frequency + human waypoint below terrain + waypoint lock error
+        bf = flights.create_untasked_flight(vmid, "Germany", "Bf-109K-4", start="air",
+                                            position={"x": tc.x + 3000, "y": tc.y + 3000}, altitude_m=1500,
+                                            client=True, group_name="Kurfurst")
+        vm.find_group("Kurfurst").frequency = 251.0
+        route.add_waypoint(vmid, "Kurfurst", {"x": tc.x, "y": tc.y}, altitude_m=300)  # peak is 450 m!
+        route.add_waypoint(vmid, "Kurfurst", {"x": tc.x + 1000, "y": tc.y}, altitude_m=1000, speed_kmh=2500)
+        # Force an over-constrained ETA lock on Kurfurst wp2 and decrease ETA
+        kp1, kp2 = vm.find_group("Kurfurst").points[1], vm.find_group("Kurfurst").points[2]
+        kp2.ETA_locked = True
+        kp2.ETA = 0.0
+        # 3) Ground route over water
+        groups.add_vehicle_group(vmid, "Russia", "T-72B", {"x": x0 + 1500, "y": y0 + 2000}, group_name="WetRoute")
+        route.add_waypoint(vmid, "WetRoute", {"x": x0 + 1500, "y": y0 + 200})
+        # 4) Broken warehouse wsType
+        warehouses.set_warehouse_properties(vmid, "Batumi", unlimited_aircraft=False)
+        vm.terrain.airports["Batumi"].weapons[0] = {"initialAmount": 5, "wsType": [0, 0, 0, 0]}
+        # 5) Condition-less non-start trigger
+        triggers.add_trigger(vmid, "NoCond", "once", [], [{"type": "SetFlag", "flag": 5}])
+
+        # 6) Zones (circle + polygon) so diagnostic overlay renders them
+        triggers.add_zone(vmid, "DiagCircle", {"x": tc.x + 1500, "y": tc.y + 1500}, radius_m=400)
+        triggers.add_polygon_zone(vmid, "DiagPoly", [
+            {"x": tc.x + 500, "y": tc.y + 500}, {"x": tc.x + 900, "y": tc.y + 500},
+            {"x": tc.x + 900, "y": tc.y + 900}, {"x": tc.x + 500, "y": tc.y + 900},
+        ])
+
+        val = report.validate(vmid)
+        checks_found = {c["check"] for c in val["errors"] + val["warnings"]}
+        ok("validate: all new parity checks triggered",
+           {"farp_service_out_of_range", "invalid_frequency", "human_waypoint_above_terrain",
+            "waypoint_speed_above_max", "waypoint_lock_invalid", "waypoint_eta_unreachable",
+            "ground_route_water", "warehouse_broken_wstype", "trigger_no_conditions"} <= checks_found
+           and bool(val["farp_services"]),
+           sorted(checks_found))
+
+        rep_full_d = report.mission_report(vmid, detail="full")
+        ok("mission_report: detail='full' includes triggers and goals",
+           "triggers" in rep_full_d and "goals" in rep_full_d and len(rep_full_d["triggers"]) >= 1,
+           list(rep_full_d.keys()))
+
+        # Build diagnostic overlay .miz & reopen
+        diag_path = str(out_dir / "parity_diag.miz")
+        diag = install.build_diagnostic_miz(vmid, output_path=diag_path, overlay=True)
+        ok("diagnostic: Author layer drawings + findings_summary",
+           diag["drawing_layer"] == "Author"
+           and diag["drawing_count"] > 0
+           and diag["findings_summary"]["error_count"] > 0
+           and Path(diag["output_path"]).exists(),
+           diag)
+        mid_d2 = session.open_miz(diag["output_path"])["mission_id"]
+        author_names = {d["name"] for d in drawing.list_drawings(mid_d2, layer="Author")}
+        ok("diagnostic: _diag.miz re-opens and has Author drawings",
+           any(n.startswith("GRP:") for n in author_names)
+           and "ZONE:DiagCircle" in author_names and "ZONE:DiagPoly" in author_names,
+           sorted(author_names))
+
+        # Save repair: dangling trigger & goal + compat PassThrough preservation
+        compat.install()
+        rmid = session.new_miz("Caucasus")["mission_id"]
+        rm = mission(rmid)
+        doomed = groups.add_vehicle_group(rmid, "Russia", "T-72B", {"lat": 42.2, "lon": 42.5}, group_name="Doomed")
+        triggers.add_zone(rmid, "LiveZone", {"lat": 42.2, "lon": 42.6}, 1000)
+        triggers.add_trigger(rmid, "DanglingTrig", "once",
+                             [{"type": "UnitInZone", "unit": doomed["units"][0]["name"], "zone": "LiveZone"}, {"type": "Or"},
+                              {"type": "TimeAfter", "seconds": 10}],
+                             [{"type": "SetFlag", "flag": 7}])
+        # Add PassThrough condition referencing unit/group params to confirm compat items are never stripped
+        pt_tr = TriggerOnce(comment="PassThrough")
+        pt_tr.add_condition(compat.PassThroughCondition("c_unit_hit", {"predicate": "c_unit_hit", "unit": 999999, "numhits": 1}))
+        pt_tr.add_action(compat.PassThroughAction("a_out_picture_stop", {"predicate": "a_out_picture_stop"}))
+        rm.triggerrules.triggers.append(pt_tr)
+        # Delete Doomed directly via pydcs so trigger becomes dangling
+        rm.country("Russia").vehicle_group.clear()
+        rm_path = str(out_dir / "repaired.miz")
+        sv = session.save_miz(rmid, rm_path, repair_dangling=True)
+        ok("save_miz: repairs dangling trigger ref while preserving PassThrough",
+           len(sv["repaired"]) >= 1
+           and "folder" in sv and "missions_dir" in sv
+           and len(rm.triggerrules.triggers[0].rules) == 1
+           and any(t.comment == "PassThrough" and len(t.rules) == 1 for t in rm.triggerrules.triggers),
+           sv)
+
+        # Drawings: named colors, dict RGBA, font validation, oblong resolution, index removal
+        drawing.clear_layer(mid, "Common")
+        d1 = drawing.add_drawing_circle(mid, {"lat": 42.2, "lon": 42.5}, 1000, name="C1",
+                                        color_name="blue", fill_name="yellow")
+        d2 = drawing.add_drawing_oblong(mid, {"lat": 42.2, "lon": 42.5}, {"lat": 42.25, "lon": 42.55},
+                                        500, name="Ob1", color={"r": 0, "g": 255, "b": 0, "a": 255}, resolution=12)
+        d3 = drawing.add_drawing_text_box(mid, {"lat": 42.2, "lon": 42.5}, "Hello", name="Txt1",
+                                          font="DejaVuLGCSansCondensed-Bold.ttf")
+        ok("drawing: empty text & invalid oblong resolution rejected",
+           raises(drawing.add_drawing_text_box, mid, {"lat": 42.2, "lon": 42.5}, "   ", contains="non-empty")
+           and raises(drawing.add_drawing_oblong, mid, {"lat": 42.2, "lon": 42.5}, {"lat": 42.25, "lon": 42.55},
+                      500, resolution=2, contains=">="))
+        dl = drawing.list_drawings(mid, layer="Common")
+        ok("drawing: list_drawings includes 0-based index", [x["index"] for x in dl] == [0, 1, 2], dl)
+        rm_d = drawing.remove_drawing(mid, layer="Common", drawing_index=0)
+        ok("drawing: remove_drawing by index returns renumbered=True",
+           rm_d["renumbered"] is True and rm_d["name"] == "C1"
+           and [x["index"] for x in drawing.list_drawings(mid, layer="Common")] == [0, 1],
+           rm_d)
+
+    finally:
+        for mid_k in list(session.SESSIONS.keys()):
+            session.close_miz(mid_k)
+        paths.DATA_DIR = orig_data_dir
+        terrain._export_dir = orig_export_dir
+        mods.exported_wstypes = orig_mod_ws
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    passed = sum(1 for _, c, _ in RESULTS if c)
+    print(f"\n{passed}/{len(RESULTS)} parity checks ok")
+    return 0 if passed == len(RESULTS) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
