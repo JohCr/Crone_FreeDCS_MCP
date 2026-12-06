@@ -54,7 +54,7 @@ def get_mission_info(mission_id: str) -> dict[str, Any]:
         "briefing_full": {"description": str(m.description_text()), "blue_task": str(m.description_bluetask_text()),
                           "red_task": str(m.description_redtask_text())},
         "goals": {k: len(v) for k, v in m.goals.goals.items()},
-        "resources": [str(k.key) for k in m.map_resource.get_resource_keys()],
+        "resources": [str(k.key) for k in m.map_resource.get_resource_keys()] if "DEFAULT" in m.map_resource.files else [],
         "required_modules": jsonable(m.required_modules or {}),
     }
 

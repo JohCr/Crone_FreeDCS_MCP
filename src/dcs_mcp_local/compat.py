@@ -31,11 +31,12 @@ _PARAM_ORDER = {
     "a_unit_set_life_percentage": ("unit", "life_percents"),
     "a_out_picture_stop": (),
     "c_group_member_fuel_less": ("group", "fuel_percent", "members_number"),
+    "c_group_member_fuel_higher": ("group", "fuel_percent", "members_number"),
     "c_unit_hit": ("unit", "numhits"),
 }
 # Keys the ME stores on every action/condition without passing them to the call
 _NOT_PARAMS = {"predicate", "ai_task", "meters", "zone", "coalitionlist", "unitType", "KeyDict_text",
-               "KeyDict_radiotext", CALL_KEY}
+               "KeyDict_radiotext", "KeyDict_comment", CALL_KEY}
 
 KNOWN_ACTIONS = frozenset(action.actions_map)
 KNOWN_CONDITIONS = frozenset(condition.condition_map)
@@ -172,19 +173,26 @@ def _close_paren(code: str, start: int) -> int | None:
     return None
 
 
+def _sorted_items(d: Any) -> list[tuple[Any, Any]]:
+    if not isinstance(d, dict):
+        return []
+    return sorted(d.items(), key=lambda kv: (isinstance(kv[0], str), kv[0]))
+
+
 def annotate_unknown_predicates(mission: dict) -> list[str]:
     """Store the ME's original Lua call next to every unknown trigger predicate (temp copy only), so the
     pass-through objects write `trig` exactly as it was. Returns the unknown predicate names."""
     trig = mission.get("trig") if isinstance(mission.get("trig"), dict) else {}
     found: set[str] = set()
-    for idx, rule in (mission.get("trigrules") or {}).items():
+    trigrules = mission.get("trigrules") if isinstance(mission.get("trigrules"), dict) else {}
+    for idx, rule in trigrules.items():
         if not isinstance(rule, dict):
             continue
         for part, known, trig_key in (("actions", KNOWN_ACTIONS, "actions"),
                                       ("rules", KNOWN_CONDITIONS, "conditions")):
             code = (trig.get(trig_key) or {}).get(idx)
             seen: dict[str, int] = {}
-            for item in (rule.get(part) or {}).values():
+            for _, item in _sorted_items(rule.get(part)):
                 pred = item.get("predicate") if isinstance(item, dict) else None
                 if not pred or pred in known:
                     continue
@@ -193,11 +201,25 @@ def annotate_unknown_predicates(mission: dict) -> list[str]:
                 calls = find_calls(code, pred) if isinstance(code, str) else []
                 if n < len(calls):
                     item[CALL_KEY] = calls[n]
-    for side in (mission.get("goals") or {}).values() if isinstance(mission.get("goals"), dict) else []:
-        for goal in (side or {}).values() if isinstance(side, dict) else []:
-            for item in ((goal or {}).get("rules") or {}).values() if isinstance(goal, dict) else []:
-                if isinstance(item, dict) and item.get("predicate") not in KNOWN_CONDITIONS:
-                    found.add(item.get("predicate"))
+    result = mission.get("result") if isinstance(mission.get("result"), dict) else {}
+    goals = mission.get("goals") if isinstance(mission.get("goals"), dict) else {}
+    side_idx: dict[str, int] = {}
+    for _, goal in _sorted_items(goals):
+        if not isinstance(goal, dict):
+            continue
+        side = str(goal.get("side") or "").lower()
+        side_idx[side] = side_idx.get(side, 0) + 1
+        code = ((result.get(side) or {}).get("conditions") or {}).get(side_idx[side])
+        seen = {}
+        for _, item in _sorted_items(goal.get("rules")):
+            pred = item.get("predicate") if isinstance(item, dict) else None
+            if not pred or pred in KNOWN_CONDITIONS:
+                continue
+            found.add(pred)
+            n = seen[pred] = seen.get(pred, -1) + 1
+            calls = find_calls(code, pred) if isinstance(code, str) else []
+            if n < len(calls):
+                item[CALL_KEY] = calls[n]
     return sorted(p for p in found if p)
 
 
@@ -210,7 +232,7 @@ def _country_class(cid: int, name: str, short: str) -> type[Country]:
 
     cls = type(re.sub(r"\W", "", name) or f"Country{cid}", (Country,),
                {"id": cid, "name": name, "shortname": short, "__init__": __init__,
-                "callsign": {}, "planes": [], "helicopters": []})
+                "callsign": {}, "planes": [], "helicopters": [], "_dcs_mcp_placeholder": True})
     return cls
 
 
@@ -228,8 +250,13 @@ def register_unknown_countries(mission: dict) -> list[dict[str, Any]]:
                 ids[ctry["id"]] = ctry.get("name") or ids.get(ctry["id"])
     added = []
     for cid, name in sorted(ids.items()):
-        if cid in countries.country_dict:
-            continue
+        existing = countries.country_dict.get(cid)
+        if existing is not None:
+            if not (getattr(existing, "_dcs_mcp_placeholder", False)
+                    and existing.name == f"Country {cid}"
+                    and name and name != existing.name):
+                continue
+            countries.countries_by_name.pop(existing.name, None)
         name = name or f"Country {cid}"
         if name in countries.countries_by_name:
             name = f"{name} ({cid})"
@@ -237,7 +264,9 @@ def register_unknown_countries(mission: dict) -> list[dict[str, Any]]:
         cls = _country_class(cid, name, short)
         countries.country_dict[cid] = cls
         countries.countries_by_name[name] = cls
-        countries.countries_by_short_name.setdefault(short, cls)
+        if short not in countries.countries_by_short_name or getattr(
+                countries.countries_by_short_name[short], "_dcs_mcp_placeholder", False):
+            countries.countries_by_short_name[short] = cls
         added.append({"id": cid, "name": name})
     return added
 
@@ -249,21 +278,10 @@ def check_theatre(mission: dict) -> None:
     theatre = mission.get("theatre")
     # theatre names pydcs 1.0.0's Mission.load_dict accepts
     known = {"Caucasus", "Nevada", "Normandy", "PersianGulf", "TheChannel", "Syria", "MarianaIslands",
-              "Falklands", "SinaiMap", "GermanyCW", "Kola", "Afghanistan"}
+             "Falklands", "SinaiMap", "GermanyCW", "Kola", "Afghanistan"}
     if isinstance(theatre, str) and theatre not in known:
         raise ValueError(
             f"This mission is on the map '{theatre}', which pydcs {getattr(dcs, '__version__', '1.0.0')} "
             f"does not support (no terrain, projection or airfield data), so it cannot be opened. "
-            f"Supported maps: {sorted(k for k in known if k)}.")
+            f"Supported maps: {sorted(known)}.")
 
-
-def _terrains() -> list[Any]:
-    out = []
-    for name in dir(dcs.terrain):
-        obj = getattr(dcs.terrain, name)
-        if isinstance(obj, type) and issubclass(obj, dcs.terrain.Terrain) and obj is not dcs.terrain.Terrain:
-            try:
-                out.append(obj())
-            except Exception:  # noqa: BLE001
-                pass
-    return out

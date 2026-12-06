@@ -16,6 +16,7 @@ Crone_FreeDCS_MCP
 │  ├─ paths.py       DCS installation (env DCS_INSTALL, stored path, registry/Steam, default folders), Saved Games
 │  ├─ ed_data.py     reads ED Lua files via lupa: templates.lua, beacons/radios per map, weather presets, default coalitions
 │  ├─ mods.py        mod export hook, registering mod types in pydcs, placeholders for unknown types
+│  ├─ compat.py      pass-through trigger predicates, dynamic unknown countries, unsupported-map check
 │  └─ tools/         one module per area (see below)
 └─ tests/
    ├─ test_tools.py     164 steps across all areas, tools called directly
@@ -23,6 +24,7 @@ Crone_FreeDCS_MCP
    ├─ roundtrip.py      opens real missions, saves copies, checks for lost keys
    ├─ test_terrain.py   terrain tools and SAM slope checks against a synthetic export
    ├─ test_features.py  FARP/carrier starts, parking spots, troop lift, SAM options, trains, validate checks
+   ├─ test_compat.py    unknown countries, unknown trigger predicates, missing ME defaults, unsupported maps
    └─ test_mods.py      runs the mod hook in Lua against a simulated DCS database, registers and uses the types
 ```
 
@@ -55,11 +57,13 @@ pydcs does not model everything a .miz contains. That is why `open_miz` keeps th
 - Zip entries pydcs does not write (kneeboards, scripts, pictures) are carried over.
 - It saves atomically through a temporary file.
 
-`open_miz` also accepts missions that were not saved by the Mission Editor, such as generated or hand-written files. In a temporary copy it repairs what pydcs cannot read but DCS accepts:
+`open_miz` also accepts missions that were not saved by the Mission Editor (generated or hand-written files) as well as older or newer ED missions. In a temporary copy it repairs what pydcs cannot read but DCS accepts:
 
 - Lua formatting pydcs' parser does not understand, for example `{ airports = {} }`. These files are re-read with real Lua.
-- Missing defaults the ME always writes, such as `formation_template` on waypoints or the difficulty block in the options.
+- Missing defaults the ME always writes, such as `formation_template` on waypoints, the difficulty block in options, or missing defaults on older triggers and tasks (`clearview`, `value`, `groupName`, `altitude`, `horzAlignment`, etc.).
 - Briefing and message texts written inline instead of as dictionary keys.
+- Trigger actions and conditions pydcs does not know: kept verbatim with all parameters and their original Lua calls in `trig`/`result`.
+- Country IDs newer than pydcs: registered dynamically as minimal placeholders and listed under `unknown_countries`.
 
 The result lists every repair under `repaired_lua_files`.
 
@@ -88,6 +92,9 @@ uv run python tests\test_mods.py
 ```powershell
 uv run python tests\test_features.py
 ```
+```powershell
+uv run python tests\test_compat.py
+```
 
 Run these from the project folder. Test output goes to `tests\out\`, which git ignores.
 
@@ -100,6 +107,7 @@ Last results:
 - `test_terrain`: 15/15.
 - `test_mods`: 21/21.
 - `test_features`: 42/42.
+- `test_compat`: 26/26.
 - `roundtrip`: 0 lost keys across 4 real missions.
 - Cross-check: the commercial dcs-mcp validates the test mission as `ok`.
 
@@ -215,7 +223,7 @@ The map extent combines pydcs' map bounds with the box around all airfields, bec
 - **Coalitions**: a new pydcs mission assigns countries differently from the current Mission Editor. Use `set_country_coalition` to adjust.
 - **Data version**: unit and weapon data depends on the pydcs version. New modules may be missing until the next release (`uv lock --upgrade-package pydcs`).
 - **ME fixes**: the server does not repair everything the Mission Editor corrects when saving. Open finished missions once in the ME and check them.
-- **Older ED missions**: some missions ED ships do not open, because pydcs does not know a newer country id or a few newer trigger actions (for example `a_user_draw_show`).
+- **Older ED missions**: unknown country IDs, unknown trigger actions/conditions, and missing Mission Editor defaults are handled automatically by `open_miz` and preserved on save; only missions on maps that pydcs does not support yet (such as `Iraq`, which has no terrain or projection data in pydcs) still fail to open, with a clear error message naming the unsupported map.
 - **Trains**: no railway data. DCS snaps a train to the nearest railway, however far away that is.
 - **No live access**: the server only edits files and has no connection to the running sim, just like the original.
 - **Backups**: make a copy of important missions before editing them. The preservation layer has been tested on real missions, but not on every possible one.
