@@ -537,15 +537,18 @@ def _fill_mission_defaults(mission: dict) -> bool:
                 for g in ((ctry.get(cat) or {}).get("group") or {}).values():
                     if not isinstance(g, dict):
                         continue
-                    for pt in ((g.get("route") or {}).get("points") or {}).values():
-                        if not isinstance(pt, dict):
-                            continue
-                        for k, v in _POINT_DEFAULTS.items():
-                            if k not in pt:
-                                pt[k] = v
+                    pts_dict = (g.get("route") or {}).get("points") or {}
+                    if isinstance(pts_dict, dict) and pts_dict:
+                        first_idx = min(pts_dict, key=lambda k: int(k) if str(k).isdigit() else 999999)
+                        for idx, pt in pts_dict.items():
+                            if not isinstance(pt, dict):
+                                continue
+                            for k, v in _POINT_DEFAULTS.items():
+                                if k not in pt:
+                                    pt[k] = (idx == first_idx) if k == "ETA_locked" else v
+                                    changed = True
+                            if _fill_task_defaults(pt.get("task"), group_names, pt.get("alt"), pt.get("speed")):
                                 changed = True
-                        if _fill_task_defaults(pt.get("task"), group_names, pt.get("alt"), pt.get("speed")):
-                            changed = True
                     for t in (g.get("tasks") or {}).values():
                         if _fill_task_defaults(t, group_names):
                             changed = True

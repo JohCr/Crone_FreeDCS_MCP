@@ -216,13 +216,54 @@ def _cleanup_dangling_triggers_and_goals(m: dcs.Mission) -> tuple[list[str], lis
     return repaired, warnings
 
 
+def _repair_waypoint_locks(m: dcs.Mission) -> list[str]:
+    """Repair over-constrained or missing waypoint ETA/speed locks across all routes."""
+    repaired: list[str] = []
+    for _side, _c, cat, g in iter_groups(m):
+        if cat not in ("plane", "helicopter", "vehicle", "ship"):
+            continue
+        pts = getattr(g, "points", None) or []
+        if not pts:
+            continue
+        anchors = [i for i, pt in enumerate(pts) if bool(getattr(pt, "ETA_locked", False))]
+        if not anchors:
+            pts[0].ETA_locked = True
+            repaired.append(f"route '{g.name}' WP0: set ETA_locked=True (missing time anchor)")
+        while True:
+            anchors = [i for i, pt in enumerate(pts) if bool(getattr(pt, "ETA_locked", False))]
+            bad_pair = next(
+                ((a, b) for a, b in zip(anchors, anchors[1:])
+                 if all(bool(getattr(pts[k], "speed_locked", True)) for k in range(a + 1, b + 1))),
+                None,
+            )
+            if bad_pair is None:
+                break
+            a, b = bad_pair
+            eta_a = float(getattr(pts[a], "ETA", 0) or 0)
+            eta_b = float(getattr(pts[b], "ETA", 0) or 0)
+            if eta_b <= eta_a:
+                pts[b].ETA_locked = False
+                repaired.append(f"route '{g.name}' WP{b}: cleared invalid ETA_locked (ETA {eta_b:g}s <= WP{a} ETA {eta_a:g}s)")
+            else:
+                pts[b].speed_locked = False
+                repaired.append(f"route '{g.name}' WP{b}: unlocked speed_locked to honor ETA {eta_b:g}s")
+        anchors = [i for i, pt in enumerate(pts) if bool(getattr(pt, "ETA_locked", False))]
+        for i, pt in enumerate(pts):
+            if not bool(getattr(pt, "ETA_locked", False)) and not bool(getattr(pt, "speed_locked", True)):
+                if not (anchors[0] < i < anchors[-1]):
+                    pt.speed_locked = True
+                    repaired.append(f"route '{g.name}' WP{i}: set speed_locked=True (unbounded unlocked speed)")
+    return repaired
+
+
 @mcp.tool()
 def save_miz(mission_id: str, path: str | None = None, repair_dangling: bool = True) -> dict[str, Any]:
     """Write the session as a .miz (atomically). Without path the opened file is overwritten.
 
     When saving an opened file, keys pydcs does not know are restored from the original
     (`preserved`) so nothing gets lost. With repair_dangling=True (default), triggers/goals
-    referencing deleted units, groups or zones are cleaned up before writing.
+    referencing deleted units, groups or zones and invalid waypoint ETA/speed locks are
+    repaired before writing.
     """
     s = session(mission_id)
     if path:
@@ -235,6 +276,7 @@ def save_miz(mission_id: str, path: str | None = None, repair_dangling: bool = T
     save_warnings: list[str] = []
     if repair_dangling:
         repaired_refs, save_warnings = _cleanup_dangling_triggers_and_goals(s.mission)
+        repaired_refs += _repair_waypoint_locks(s.mission)
     os.makedirs(os.path.dirname(target), exist_ok=True)
     fd, tmp = tempfile.mkstemp(suffix=".miz", dir=os.path.dirname(target))
     os.close(fd)

@@ -188,7 +188,8 @@ def place_template(m, template_name: str, ctry, origin, heading_deg: float, grou
         v.heading = (math.degrees(u["heading"]) + heading_deg) % 360
         v.skill = sk or (dcs.unit.Skill(u["skill"]) if u.get("skill") else dcs.unit.Skill.Average)
         vg.add_unit(v)
-    vg.add_waypoint(vg.units[0].position, PointAction.OffRoad, 0)
+    wp0 = vg.add_waypoint(vg.units[0].position, PointAction.OffRoad, 0)
+    wp0.ETA_locked = True
     ctry.add_vehicle_group(vg)
     vg._missing_types = missing  # type: ignore[attr-defined]
     vg._terrain = terrain  # type: ignore[attr-defined]

@@ -868,6 +868,97 @@ def main() -> int:
         ok("configure_carrier: into_wind leg crossing land refused",
            raises(groups.configure_carrier, fmid, "CVN-71", into_wind=True, leg_nm=40.0, contains="crosses land"))
 
+        # ------------------------------------------------------------------ #
+        # 16. Waypoint ETA/Speed Lock Regression Checks
+        # ------------------------------------------------------------------ #
+        cv_rep = report.validate(fmid)
+        ok("configure_carrier: into_wind waypoint locks valid (wp0=T, wp1=F, no validate error)",
+           bool(cvg.points[0].ETA_locked) is True
+           and bool(cvg.points[1].ETA_locked) is False
+           and not any(f["check"] == "waypoint_lock_invalid" and f.get("group") == "CVN-71"
+                       for f in cv_rep["errors"]),
+           ([(p.ETA_locked, p.speed_locked) for p in cvg.points], cv_rep["errors"]))
+
+        lmid = session.new_miz("Caucasus")["mission_id"]
+        lm = mission(lmid)
+        flights.create_cap_flight_v2(
+            lmid, "USA", "F-16C_50", patrol_start={"lat": 42.4, "lon": 43.3},
+            start="cold", airfield="Batumi", group_name="ModEtaCap",
+        )
+        mod_wp = route.modify_waypoint(lmid, "ModEtaCap", 1, eta_s=600)
+        mod_rep = report.validate(lmid)
+        ok("modify_waypoint: eta_s auto-unlocks speed_locked & passes validate()",
+           mod_wp["eta_locked"] is True and mod_wp["speed_locked"] is False
+           and mod_wp["eta_s"] == 600
+           and not any(f["check"] in ("waypoint_lock_invalid", "waypoint_eta_unreachable")
+                       for f in mod_rep["errors"]),
+           (mod_wp, mod_rep["errors"]))
+
+        groups.add_ship_group(lmid, "USA", "CVN_71", {"lat": 41.9, "lon": 40.8}, group_name="BadShip")
+        route.add_waypoint(lmid, "BadShip", {"lat": 41.95, "lon": 40.75}, speed_kmh=30)
+        bs_g = lm.find_group("BadShip")
+        bs_g.points[0].ETA_locked = True
+        bs_g.points[1].ETA_locked = True
+        bs_g.points[1].speed_locked = True
+        bs_rep = report.validate(lmid)
+        ok("validate: flags waypoint_lock_invalid on over-constrained ship route",
+           any(f["check"] == "waypoint_lock_invalid" and f.get("group") == "BadShip"
+               for f in bs_rep["errors"]),
+           bs_rep["errors"])
+
+        flights.create_cap_flight_v2(
+            lmid, "USA", "F-16C_50", patrol_start={"lat": 42.3, "lon": 42.9},
+            start="cold", airfield="Batumi", group_name="BrokenPreFix",
+        )
+        bpf = lm.find_group("BrokenPreFix")
+        for pt in bpf.points[1:]:
+            pt.ETA = 0
+            pt.ETA_locked = True
+            pt.speed_locked = True
+        flights.create_cap_flight_v2(
+            lmid, "USA", "F-16C_50", patrol_start={"lat": 42.35, "lon": 42.95},
+            start="cold", airfield="Batumi", group_name="ExplicitEtaLock",
+        )
+        eel = lm.find_group("ExplicitEtaLock")
+        eel.points[1].ETA = 600
+        eel.points[1].ETA_locked = True
+        eel.points[1].speed_locked = True
+        lmiz_path = str(out_dir / "repaired_locks.miz")
+        sv_lock = session.save_miz(lmid, lmiz_path, repair_dangling=True)
+        reloaded_id = session.open_miz(lmiz_path)["mission_id"]
+        reloaded_m = mission(reloaded_id)
+        rl_rep = report.validate(reloaded_id)
+        bpf_r = reloaded_m.find_group("BrokenPreFix")
+        eel_r = reloaded_m.find_group("ExplicitEtaLock")
+        ok("save_miz: repairs pre-77afa26 & explicit-ETA over-constrained waypoint locks",
+           any("BrokenPreFix" in item for item in sv_lock["repaired"])
+           and any("ExplicitEtaLock" in item for item in sv_lock["repaired"])
+           and bpf_r.points[0].ETA_locked is True
+           and all(pt.ETA_locked is False and pt.speed_locked is True for pt in bpf_r.points[1:])
+           and eel_r.points[1].ETA_locked is True and eel_r.points[1].speed_locked is False
+           and not any(f["check"] == "waypoint_lock_invalid" for f in rl_rep["errors"]),
+           (sv_lock["repaired"], rl_rep["errors"]))
+        session.close_miz(reloaded_id)
+        session.close_miz(lmid)
+
+        (fake_dcs / "MissionEditor" / "data" / "scripts" / "templates.lua").write_text(
+            'templates = {\n'
+            '  ["SA-6 Test"] = {\n'
+            '    type = "vehicle", country = "Russia",\n'
+            '    units = { { name = "Kub 1S91 str", dx = 0, dy = 0, heading = 0, skill = "Average" },\n'
+            '              { name = "Kub 2P25 ln", dx = 25, dy = 0, heading = 0, skill = "Average" } },\n'
+            '  },\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        ed_data.me_templates.cache_clear()
+        sa6_t = groups.add_template_group(fmid, "SA-6 Test", position={"lat": 42.25, "lon": 42.65},
+                                          group_name="SA6WpLock")
+        sa6_g = fm.find_group("SA6WpLock")
+        ok("add_template_group: SAM vehicle template sets wp0.ETA_locked=True",
+           bool(sa6_t["units"]) and sa6_g.points[0].ETA_locked is True,
+           sa6_g.points[0].ETA_locked)
+
     finally:
         for mid_k in list(session.SESSIONS.keys()):
             session.close_miz(mid_k)

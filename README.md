@@ -113,7 +113,7 @@ Last results:
 - `test_mods`: 22/22.
 - `test_features`: 42/42.
 - `test_compat`: 30/30.
-- `test_parity`: 90/90.
+- `test_parity`: 95/95.
 - `roundtrip`: 0 lost keys across 4 real missions.
 - Cross-check: the commercial dcs-mcp validates the test mission as `ok`.
 
@@ -228,7 +228,7 @@ The helicopter lands `landing_offset_m` from the troops, inside their `pickup_ra
 - `add_unit_to_group`, `move_group`, `clone_group`, `delete_group`: ME-faithful multi-unit/parking placement, mixed-aircraft flight refusal, `Player`->`Client` & non-flyable warning handling, tail/callsign/task ID remapping, FARP 150 m support-unit co-movement and full cascading deletion cleanup.
 - `list_templates`, `add_template_group`: shipped + user (`source`, `<name>-copy` disambiguation) filters (`kind`, `country`, `contains`), both vehicle and ship templates (`placeable`), default template country fallback, `terrain_check` and automatic AD `clear_trees`.
 - `add_polygon_zone`, `modify_zone`, `delete_zone`, `add_coalition_attrition_goal`: self-intersection/shape checks, orphan-reference guard, and percentage attrition counters (`percent`, `target_coalition`, `categories`, `count_by="unit"|"group"`).
-- Triggers, scripts & resources: friendly trigger aliases (`group`/`action_index`/`file`/`unit` + `unit_id`/`unitid`/`zoneunit`/`groupid`/`zoneid`), `list_triggered_actions`/`remove_triggered_action` (with renumbering and trigger-shift warnings), `get_group` includes `triggered_actions`, Lua 5.1 checked `set_init_script` & `add_script_file`, `remove_resource(..., force=False)` orphan guard, and `save_miz(repair_dangling=True)` cleanup including `AITaskSet`.
+- Triggers, scripts & resources: friendly trigger aliases (`group`/`action_index`/`file`/`unit` + `unit_id`/`unitid`/`zoneunit`/`groupid`/`zoneid`), `list_triggered_actions`/`remove_triggered_action` (with renumbering and trigger-shift warnings), `get_group` includes `triggered_actions`, Lua 5.1 checked `set_init_script` & `add_script_file`, `remove_resource(..., force=False)` orphan guard, and `save_miz(repair_dangling=True)` cleanup including `AITaskSet` plus automatic waypoint `ETA_locked`/`speed_locked` repair.
 - Navigation, bullseye & coalitions: `set_bullseye`, `apply_default_coalitions` & `new_miz(..., coalitions="me_default")`, `list_airfields` ATC MHz (plus `ed_data.radios` fallback) and matched `ils` beacons, and `list_tacan_beacons(beacon_type=...)` with `direction_deg`.
 - `drawing`: named colors (`color_name`/`fill_name`), dict RGBA, font validation, oblong `resolution`, and 0-based `index` listing/removal (`renumbered`).
 
@@ -242,7 +242,7 @@ The helicopter lands `landing_offset_m` from the troops, inside their `pickup_ra
 | Invalid laser code (1111–1788) or negative fuze delay in the weapon settings | error |
 | Setting keys that no loadout of that weapon uses | warning |
 | Lua syntax error in a DO SCRIPT, DO SCRIPT FILE or the init script (compiled with Lua 5.1 like DCS, not run) | error |
-| ED waypoint ETA/speed lock constraints & unreachable ETAs (`waypoint_lock_invalid`, `waypoint_eta_unreachable`) | error |
+| ED waypoint ETA/speed lock constraints (flights & multi-waypoint vehicle/ship routes) & unreachable ETAs (`waypoint_lock_invalid`, `waypoint_eta_unreachable`) | error |
 | Locked or ETA-derived waypoint speed above airframe `max_speed` (`waypoint_speed_above_max`) | warning |
 | Missing `airdrome_id` / `helipad_id` on takeoff or landing waypoint (`missing_airdrome_id`) | error |
 | AI ground-start flight with no landing waypoint (`no_landing_waypoint`) | warning |

@@ -1540,6 +1540,8 @@ def configure_carrier(
         wp1.action = PointAction.TurningPoint
         wp1.alt = 0
         wp1.speed = speed_ms
+        wp1.ETA_locked = False
+        wp1.speed_locked = True
         wp1.name = "Recovery Leg"
         g.points = [wp0, wp1]
 
