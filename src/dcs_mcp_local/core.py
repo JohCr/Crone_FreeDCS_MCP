@@ -736,11 +736,24 @@ def restore_missing(orig: Any, new: Any, path: str = "", report: list | None = N
     seq_new = all(isinstance(k, int) for k in new) and new
     if seq_orig and seq_new:
         ids_new = {_identity(v): k for k, v in new.items() if _identity(v)}
+        int_counts: dict[tuple[str, int], int] = {}
+        int_ids_new: dict[tuple[str, int], int] = {}
+        for k, v in new.items():
+            ident = _identity(v)
+            if ident and isinstance(ident[1], int) and not isinstance(ident[1], bool):
+                ikey = (ident[0], ident[1])
+                int_counts[ikey] = int_counts.get(ikey, 0) + 1
+                int_ids_new[ikey] = k
+        int_ids_new = {ik: k for ik, k in int_ids_new.items() if int_counts[ik] == 1}
         if ids_new:
             for v in orig.values():
                 ident = _identity(v)
                 if ident in ids_new:
                     restore_missing(v, new[ids_new[ident]], f"{path}[{ident[1]}]", report)
+                elif ident and isinstance(ident[1], int) and not isinstance(ident[1], bool):
+                    nk = int_ids_new.get((ident[0], ident[1]))
+                    if nk is not None:
+                        restore_missing(v, new[nk], f"{path}[{ident[1]}]", report)
             return report
         if len(orig) == len(new):
             for k in orig:
