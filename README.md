@@ -112,7 +112,7 @@ Last results:
 - `test_terrain`: 16/16.
 - `test_mods`: 22/22.
 - `test_features`: 42/42.
-- `test_compat`: 30/30.
+- `test_compat`: 34/34.
 - `test_parity`: 95/95.
 - `roundtrip`: 0 lost keys across 4 real missions.
 - Cross-check: the commercial dcs-mcp validates the test mission as `ok`.

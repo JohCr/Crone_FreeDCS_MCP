@@ -202,12 +202,21 @@ def install() -> None:
             orig_loads = _dmis.lua.loads
             orig_caucasus = _dter.Caucasus
 
-            def _wrapped_loads(data: str):
-                res = orig_loads(data)
+            def _wrapped_loads(data: str, *args, **kwargs):
+                res = orig_loads(data, *args, **kwargs)
                 if isinstance(res, dict) and isinstance(res.get("mission"), dict):
-                    th = res["mission"].get("theatre")
+                    mis = res["mission"]
+                    trg = mis.get("triggers")
+                    if trg is None:
+                        mis["triggers"] = {"zones": {}}
+                    elif isinstance(trg, dict):
+                        trg.setdefault("zones", {})
+                    for k in ("trigrules", "goals", "failures", "forcedOptions"):
+                        if mis.get(k) is None:
+                            mis[k] = {}
+                    th = mis.get("theatre")
                     if isinstance(th, str) and th in EXTRA_TERRAINS:
-                        res["mission"]["theatre"] = "Caucasus"
+                        mis["theatre"] = "Caucasus"
                         _dter.Caucasus = EXTRA_TERRAINS[th]  # type: ignore[misc]
                 return res
 

@@ -522,6 +522,142 @@ ok("Unknown map (Atlantis) raises clear error naming map and supported maps",
    raises(session.open_miz, atlantis_miz, contains="Atlantis")
    and raises(session.open_miz, atlantis_miz, contains="Supported maps:"))
 
+# --------------------------------------------------------------------------- #
+# 5) Cold-start UnitPayloads (_globals), empty triggers={}, CJTF & roundtrip
+# --------------------------------------------------------------------------- #
+import shutil  # noqa: E402
+import tempfile  # noqa: E402
+from dcs import helicopters  # noqa: E402
+from dcs.payloads import PayloadDirectories  # noqa: E402
+from dcs.unittype import FlyingType  # noqa: E402
+
+uh1h_miz = _build_miz(
+    "compat_uh1h_payload.miz",
+    setup=lambda mid_: flights.create_untasked_flight(
+        mid_, "USA", "UH-1H", start="air", position={"lat": 42.1, "lon": 42.1}, group_name="HueyCold"
+    ),
+)
+tmp_pay = Path(tempfile.mkdtemp(prefix="dcs_pay_test_"))
+orig_preferred = PayloadDirectories.preferred
+orig_cache = FlyingType._payload_cache
+orig_payloads = helicopters.UH_1H.payloads
+try:
+    (tmp_pay / "UH-1H.lua").write_text(
+        'local unitPayloads = {\n'
+        '  ["name"] = "UH-1H",\n'
+        '  ["unitType"] = "UH-1H",\n'
+        '  ["payloads"] = {\n'
+        '    [1] = {\n'
+        '      ["name"] = "Cold Start Test",\n'
+        '      ["pylons"] = {},\n'
+        '      ["tasks"] = { [1] = CAS },\n'
+        '    },\n'
+        '  },\n'
+        '}\n'
+        'return unitPayloads\n',
+        encoding="utf-8",
+    )
+    PayloadDirectories.set_preferred(tmp_pay)
+    FlyingType._payload_cache = None
+    helicopters.UH_1H.payloads = None
+    r_uh = session.open_miz(uh1h_miz)
+    ok("cold-start UH-1H open_miz loads UnitPayloads with _globals",
+       r_uh["mission_id"] in SESSIONS
+       and "Cold Start Test" in (helicopters.UH_1H.payloads or {})
+       and 31 in (helicopters.UH_1H.payloads["Cold Start Test"].get("tasks") or {}).values(),
+       helicopters.UH_1H.payloads)
+    session.close_miz(r_uh["mission_id"])
+finally:
+    PayloadDirectories.preferred = orig_preferred
+    FlyingType._payload_cache = orig_cache
+    helicopters.UH_1H.payloads = orig_payloads
+    shutil.rmtree(tmp_pay, ignore_errors=True)
+
+
+def _mutate_empty_triggers(m: dict) -> None:
+    m["triggers"] = {}
+    m["version"] = 23
+
+
+empty_trig_miz = _build_miz("compat_empty_triggers.miz", mutate=_mutate_empty_triggers)
+r_et = session.open_miz(empty_trig_miz)
+mid_et = r_et["mission_id"]
+et_saved = str(OUT / "compat_empty_triggers_saved.miz")
+session.save_miz(mid_et, path=et_saved)
+et_in_sess = mid_et in SESSIONS
+et_zones_open = len(mission(mid_et).triggers.zones())
+session.close_miz(mid_et)
+r_et2 = session.open_miz(et_saved)
+et_zones_reopen = len(mission(r_et2["mission_id"]).triggers.zones())
+session.close_miz(r_et2["mission_id"])
+ok("empty triggers={} (v23) opens, saves & reopens without KeyError: 'zones'",
+   et_in_sess and et_zones_open == 0 and et_zones_reopen == 0,
+   (et_in_sess, et_zones_open, et_zones_reopen))
+
+
+def _mutate_cjtf_statics(m: dict) -> None:
+    neutrals_list = m["coalitions"]["neutrals"]
+    m["coalitions"]["neutrals"] = {i: v for i, v in enumerate((c for c in neutrals_list.values() if c != 80), 1)}
+    blue_list = m["coalitions"]["blue"]
+    if 80 not in blue_list.values():
+        blue_list[max(blue_list, default=0) + 1] = 80
+    blue_countries = m["coalition"]["blue"]["country"]
+
+    def _st(gid: int, name: str, x: float, y: float, extra: dict | None = None) -> dict:
+        d = {
+            "heading": 0, "groupId": gid, "name": name, "y": y, "x": x,
+            "route": {"points": {1: {"alt": 0, "type": "", "name": "", "y": y, "x": x,
+                                     "speed": 0, "formation_template": "", "action": ""}}},
+            "units": {1: {"type": "FARP Tent", "unitId": gid, "y": y, "x": x,
+                          "name": f"{name} Unit 1", "heading": 0, "category": "Fortifications"}},
+            "dead": False,
+        }
+        if extra:
+            d.update(extra)
+        return d
+
+    blue_countries[max(blue_countries, default=0) + 1] = {
+        "id": 80,
+        "name": "CJTF Blue",
+        "custom_country_flag": True,
+        "static": {
+            "group": {
+                1: _st(701, "CJTF Static A", -300000, 600000, {"custom_static_key": "keep"}),
+                2: _st(702, "CJTF Static B", -300500, 600500),
+            }
+        },
+    }
+
+
+cjtf_miz = _build_miz("compat_cjtf_statics.miz", mutate=_mutate_cjtf_statics)
+r_cj = session.open_miz(cjtf_miz)
+mid_cj = r_cj["mission_id"]
+cj_saved = str(OUT / "compat_cjtf_statics_saved.miz")
+session.save_miz(mid_cj, path=cj_saved)
+session.close_miz(mid_cj)
+orig_cj = read_miz_tables(cjtf_miz)["mission"]
+saved_cj = read_miz_tables(cj_saved)["mission"]
+saved_c80 = next((c for c in saved_cj["coalition"]["blue"]["country"].values() if c.get("id") == 80), {})
+ok("restore_missing preserves custom keys on CJTF Blue across pydcs rename",
+   saved_c80.get("name") == "Combined Joint Task Forces Blue"
+   and saved_c80.get("custom_country_flag") is True
+   and any(g.get("custom_static_key") == "keep" for g in saved_c80.get("static", {}).get("group", {}).values()),
+   saved_c80)
+
+tests_dir = str(Path(__file__).resolve().parent)
+if tests_dir not in sys.path:
+    sys.path.insert(0, tests_dir)
+from roundtrip import missing as rt_missing  # noqa: E402
+
+swapped_cj = copy.deepcopy(saved_cj)
+sw_c80 = next(c for c in swapped_cj["coalition"]["blue"]["country"].values() if c.get("id") == 80)
+sg_map = sw_c80["static"]["group"]
+sg_map[1], sg_map[2] = sg_map[2], sg_map[1]
+lost_cj = rt_missing(orig_cj, swapped_cj, "mission")
+ok("roundtrip missing() matches CJTF rename and reordered statics with 0 lost keys",
+   lost_cj == [],
+   lost_cj)
+
 failed = [r for r in RESULTS if not r[1]]
 print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} ok")
 sys.exit(1 if failed else 0)
