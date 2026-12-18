@@ -17,10 +17,24 @@ import dcs
 from dcs import lua, mapping
 from dcs.terrain.terrain import Terrain
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 
 VERSION = "0.4.0"
 
-mcp = MCPServer(
+
+class _LocalMCPServer(MCPServer):
+    """Expose anticipated validation ValueError/FileNotFoundError messages directly to MCP clients."""
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], context=None):
+        try:
+            return await super().call_tool(name, arguments, context)
+        except UnexpectedToolError as exc:
+            if isinstance(exc.__cause__, (ValueError, FileNotFoundError)):
+                raise ToolError(f"Error executing tool {name}: {exc.__cause__}") from exc.__cause__
+            raise
+
+
+mcp = _LocalMCPServer(
     "dcs-mcp-local",
     version=VERSION,
     instructions=(
@@ -138,6 +152,12 @@ def static_map() -> dict[str, Any]:
     return _STATIC_MAP
 
 
+_MOD_HINT = (
+    "If this is a mod or newer DCS unit, run install_mod_export, start DCS once, "
+    "then call register_mod_types."
+)
+
+
 def unit_type(category: str, type_id: str):
     try:
         table = unit_maps()[category]
@@ -150,7 +170,23 @@ def unit_type(category: str, type_id: str):
         if k.lower() == low or getattr(v, "name", "").lower() == low:
             return v
     near = [k for k in table if low in k.lower()][:10]
-    raise ValueError(f"Unknown {category} type '{type_id}'. Similar: {near or 'none'} (list_unit_types)")
+    raise ValueError(f"Unknown {category} type '{type_id}'. Similar: {near or 'none'} (list_unit_types). {_MOD_HINT}")
+
+
+def flying_unit_type(type_id: str):
+    """Resolve an aircraft type across planes and helicopters."""
+    maps = unit_maps()
+    plane_tbl, heli_tbl = maps["plane"], maps["helicopter"]
+    for table in (plane_tbl, heli_tbl):
+        if type_id in table:
+            return table[type_id]
+    low = type_id.lower()
+    for table in (plane_tbl, heli_tbl):
+        for k, v in table.items():
+            if k.lower() == low or getattr(v, "name", "").lower() == low:
+                return v
+    near = sorted({k for k in (*plane_tbl, *heli_tbl) if low in k.lower()})[:10]
+    raise ValueError(f"Unknown aircraft type '{type_id}'. Similar: {near or 'none'} (list_unit_types). {_MOD_HINT}")
 
 
 def any_unit_type(type_id: str):
@@ -158,7 +194,7 @@ def any_unit_type(type_id: str):
         table = unit_maps()[cat]
         if type_id in table:
             return cat, table[type_id]
-    raise ValueError(f"Type '{type_id}' is not known in any category.")
+    raise ValueError(f"Type '{type_id}' is not known in any category. {_MOD_HINT}")
 
 
 def main_task(name: str):
@@ -606,7 +642,9 @@ def _externalize_strings(mission: dict, dictionary: dict) -> bool:
         ext(mission, f, f)
     for rule in (mission.get("trigrules") or {}).values():
         for act in (rule.get("actions") or {}).values() if isinstance(rule, dict) else []:
-            if not isinstance(act, dict) or act.get("predicate") not in compat.KNOWN_ACTIONS:
+            if (not isinstance(act, dict)
+                    or act.get("predicate") not in compat.KNOWN_ACTIONS
+                    or act.get("predicate") == "a_do_script"):
                 continue
             for k in _ACTION_TEXT_KEYS:
                 if k in act:

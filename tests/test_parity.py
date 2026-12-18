@@ -959,6 +959,54 @@ def main() -> int:
            bool(sa6_t["units"]) and sa6_g.points[0].ETA_locked is True,
            sa6_g.points[0].ETA_locked)
 
+        # ------------------------------------------------------------------ #
+        # 17. MCP ToolError surfacing & unknown aircraft/unit mod-export hint
+        # ------------------------------------------------------------------ #
+        import asyncio  # noqa: E402
+        from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError  # noqa: E402
+        from dcs_mcp_local.core import mcp as _mcp, unit_type as _unit_type  # noqa: E402
+
+        err_msg = ""
+        try:
+            flights.create_untasked_flight(
+                fmid, "USA", "A-4E-C", airfield="Batumi", start="runway", client=True,
+            )
+        except ValueError as _e:
+            err_msg = str(_e)
+        ok("create_untasked_flight: unknown aircraft raises clear error with mod-export hint",
+           "Unknown aircraft type 'A-4E-C'" in err_msg
+           and "install_mod_export" in err_msg
+           and "register_mod_types" in err_msg
+           and "helicopter" not in err_msg.lower(),
+           err_msg)
+
+        mcp_err: Exception | None = None
+        try:
+            asyncio.run(_mcp.call_tool("create_untasked_flight", {
+                "mission_id": fmid, "country_name": "USA", "aircraft_type": "A-4E-C",
+                "airfield": "Batumi", "start": "runway", "client": True,
+            }))
+        except Exception as _me:
+            mcp_err = _me
+        ok("mcp.call_tool: surfaces ValueError as ToolError (not masked UnexpectedToolError)",
+           isinstance(mcp_err, ToolError)
+           and not isinstance(mcp_err, UnexpectedToolError)
+           and "A-4E-C" in str(mcp_err)
+           and "install_mod_export" in str(mcp_err)
+           and "register_mod_types" in str(mcp_err),
+           (type(mcp_err).__name__, str(mcp_err)))
+
+        veh_err = ""
+        try:
+            _unit_type("vehicle", "NoSuchModTank")
+        except ValueError as _ve:
+            veh_err = str(_ve)
+        ok("unit_type: unknown vehicle includes mod-export hint",
+           "Unknown vehicle type 'NoSuchModTank'" in veh_err
+           and "install_mod_export" in veh_err
+           and "register_mod_types" in veh_err,
+           veh_err)
+
     finally:
         for mid_k in list(session.SESSIONS.keys()):
             session.close_miz(mid_k)

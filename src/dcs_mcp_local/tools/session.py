@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import tempfile
 from typing import Any
@@ -336,7 +337,16 @@ def _restore_triggers(orig: dict, new: dict) -> list[str]:
     for k, r in n_rules.items():
         cands = pool.get(_trig_sig(r))
         if cands:
-            rep += restore_missing(cands.pop(0), r, f"mission.trigrules[{k}]")
+            orig_rule = cands.pop(0)
+            acts = orig_rule.get("actions")
+            if isinstance(acts, dict) and any(
+                    isinstance(a, dict) and a.get("predicate") == "a_do_script" and "KeyDict_text" in a
+                    for a in acts.values()):
+                orig_rule = copy.deepcopy(orig_rule)
+                for a in (orig_rule.get("actions") or {}).values():
+                    if isinstance(a, dict) and a.get("predicate") == "a_do_script":
+                        a.pop("KeyDict_text", None)
+            rep += restore_missing(orig_rule, r, f"mission.trigrules[{k}]")
     o_trig, n_trig = orig.get("trig") or {}, new.get("trig")
     if isinstance(n_trig, dict):
         for k, v in o_trig.items():

@@ -570,8 +570,10 @@ def build_terrain_export_miz(theater: str, center: dict | None = None, radius_km
     script = _EXPORT_LUA % {"theater": cls.__name__, "name": name, "x0": x0, "y0": y0, "step": step_m,
                             "nx": nx, "ny": ny, "rows": max(1, 200000 // ny),
                             "scenery": "true" if include_scenery else "false"}
+    from .. import compat
+    compat.install()
     trig = dcs.triggers.TriggerStart(comment="dcs-mcp-local terrain export")
-    trig.add_action(dcs.action.DoScript(m.string(script)))
+    trig.add_action(dcs.action.DoScript(script))
     m.triggerrules.triggers.append(trig)
     usa = m.country("USA")
     from ..core import unit_type

@@ -10,8 +10,8 @@ from dcs import task
 from dcs.mission import StartType
 from dcs.point import MovingPoint, PointAction, PointProperties
 
-from ..core import (country, find_group, find_unit, group_dict, main_task, mcp, mission, to_point, touch,
-                    unique_group_name, unit_type)
+from ..core import (country, find_group, find_unit, flying_unit_type, group_dict, main_task, mcp, mission,
+                    to_point, touch, unique_group_name, unit_type)
 from .groups import skill
 from .read import _airport, _check_pad_type, _landing_site, get_route, land_point
 
@@ -20,10 +20,7 @@ _STARTS = {"cold": StartType.Cold, "ramp": StartType.Cold, "hot": StartType.Warm
 
 
 def _aircraft(type_id: str):
-    try:
-        return unit_type("plane", type_id)
-    except ValueError:
-        return unit_type("helicopter", type_id)
+    return flying_unit_type(type_id)
 
 
 def _wp(m, g, pos, alt, speed_kmh, name=None, action=PointAction.TurningPoint) -> MovingPoint:
