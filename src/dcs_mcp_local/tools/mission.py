@@ -11,7 +11,7 @@ from dcs.forcedoptions import ForcedOptions
 from dcs.weather import CloudPreset, Halo, Weather, Wind
 
 from .. import ed_data
-from ..core import jsonable, mcp, mission, point_out, session, to_point, touch, unit_type
+from ..core import flying_unit_type, jsonable, mcp, mission, point_out, session, to_point, touch, unit_type
 from .read import _airport
 
 
@@ -709,10 +709,7 @@ def add_aircraft_kneeboard(mission_id: str, aircraft_type: str, image_path: str)
     """Kneeboard page for one aircraft type only (applies to all aircraft of that type, both sides)."""
     s = session(mission_id)
     p = _check_file(image_path)
-    try:
-        t = unit_type("plane", aircraft_type)
-    except ValueError:
-        t = unit_type("helicopter", aircraft_type)
+    t = flying_unit_type(aircraft_type)
     arc = f"KNEEBOARD/{t.id}/IMAGES/{Path(p).name}"
     s.extra_files[arc] = p
     s.removed_files.discard(arc)

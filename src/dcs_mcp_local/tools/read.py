@@ -387,15 +387,12 @@ def land_point(m, site: str, speed_kmh: float | None = None):
 def list_parking_spots(mission_id: str, airfield: str, aircraft_type: str | None = None,
                        free_only: bool = False) -> list[dict[str, Any]]:
     """Parking spots of an airfield; with aircraft_type only matching ones, with free_only only free ones."""
-    from ..core import unit_type
+    from ..core import flying_unit_type
     m = mission(mission_id)
     a = _airport(m, airfield)
     slots = a.parking_slots
     if aircraft_type:
-        try:
-            t = unit_type("plane", aircraft_type)
-        except ValueError:
-            t = unit_type("helicopter", aircraft_type)
+        t = flying_unit_type(aircraft_type)
         slots = a.free_parking_slots(t) if free_only else [
             s for s in slots if (s.helicopter if t.helicopter else s.airplanes)
             and (s.large or not getattr(t, "large_parking_slot", False))]

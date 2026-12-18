@@ -154,14 +154,53 @@ EXTRA_TERRAINS: dict[str, type[Terrain]] = {
 
 _PATCHED_FORCED_OPTIONS = False
 _PATCHED_EXTRA_TERRAINS = False
+_PATCHED_DOSCRIPT = False
+
+
+def _doscript_text(val: Any) -> str:
+    if isinstance(val, str):
+        return val
+    str_fn = getattr(val, "str", None)
+    if callable(str_fn):
+        return str(str_fn())
+    return "" if val is None else str(val)
 
 
 def install() -> None:
-    global _PATCHED_FORCED_OPTIONS, _PATCHED_EXTRA_TERRAINS
+    global _PATCHED_FORCED_OPTIONS, _PATCHED_EXTRA_TERRAINS, _PATCHED_DOSCRIPT
     if not isinstance(action.actions_map, _PassThroughMap):
         action.actions_map = _PassThroughMap(action.actions_map, PassThroughAction)
     if not isinstance(condition.condition_map, _PassThroughMap):
         condition.condition_map = _PassThroughMap(condition.condition_map, PassThroughCondition)
+    if not _PATCHED_DOSCRIPT:
+        def _doscript_init(self, text: Any = "") -> None:
+            action.Action.__init__(self, action.DoScript.predicate)
+            script = _doscript_text(text)
+            self.text = script
+            self.params.append(script)
+
+        def _doscript_dict(self) -> dict[str, Any]:
+            return {"predicate": self.predicate, "text": _doscript_text(self.text)}
+
+        def _doscript_repr(self) -> str:
+            return f"{self.predicate}({dumps(_doscript_text(self.text))})"
+
+        def _doscript_create_from_dict(cls, d: dict[str, Any], mission):
+            raw = d.get("text", "")
+            default_strings = (
+                (getattr(mission, "translation", None) and mission.translation.strings.get("DEFAULT")) or {}
+            )
+            if isinstance(raw, str) and raw in default_strings and ("KeyDict_text" in d or raw.startswith("DictKey_")):
+                raw = default_strings[raw]
+            elif not raw and isinstance(d.get("KeyDict_text"), str) and d["KeyDict_text"] in default_strings:
+                raw = default_strings[d["KeyDict_text"]]
+            return cls("" if raw is None else str(raw))
+
+        action.DoScript.__init__ = _doscript_init  # type: ignore[method-assign]
+        action.DoScript.dict = _doscript_dict  # type: ignore[method-assign]
+        action.DoScript.__repr__ = _doscript_repr  # type: ignore[method-assign]
+        action.DoScript.create_from_dict = classmethod(_doscript_create_from_dict)  # type: ignore[assignment]
+        _PATCHED_DOSCRIPT = True
     if not _PATCHED_FORCED_OPTIONS:
         from dcs.forcedoptions import ForcedOptions
 

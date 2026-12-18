@@ -6,7 +6,7 @@ from typing import Any
 
 from dcs import task, unit as dunit, weapons_data
 
-from ..core import find_group, jsonable, main_task, mcp, mission, touch, unit_type
+from ..core import find_group, flying_unit_type, jsonable, main_task, mcp, mission, touch, unit_type
 
 
 def valid_laser_code(v: Any) -> bool:
@@ -62,10 +62,7 @@ def validate_weapon_settings(unit_type_obj: Any, clsid: str, settings: Any) -> t
 
 
 def _flying(type_id: str):
-    try:
-        return unit_type("plane", type_id)
-    except ValueError:
-        return unit_type("helicopter", type_id)
+    return flying_unit_type(type_id)
 
 
 def _pylon_classes(t) -> dict[int, Any]:

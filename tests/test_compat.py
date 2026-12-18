@@ -658,6 +658,135 @@ ok("roundtrip missing() matches CJTF rename and reordered statics with 0 lost ke
    lost_cj == [],
    lost_cj)
 
+# --------------------------------------------------------------------------- #
+# 6) DoScript literal Lua text (no dictionary key / KeyDict_text / getValueDictByKey)
+# --------------------------------------------------------------------------- #
+from lupa import lua51  # noqa: E402
+from dcs_mcp_local import paths as _paths  # noqa: E402
+from dcs_mcp_local.tools import terrain as _ttools  # noqa: E402
+
+doscript_src = 'env.info("hello")\nlocal x = \'ok\''
+doscript_miz = _build_miz(
+    "compat_doscript_literal.miz",
+    setup=lambda mid_: triggers.add_trigger(
+        mid_, "RunLiteral", "once",
+        conditions=[{"type": "TimeAfter", "seconds": 1}],
+        actions=[{"type": "DoScript", "text": doscript_src}],
+    ),
+)
+with zipfile.ZipFile(doscript_miz) as _dz:
+    ds_dict_lua = _dz.read("l10n/DEFAULT/dictionary").decode("utf-8")
+ds_tables = read_miz_tables(doscript_miz)["mission"]
+ds_rule_act = ds_tables["trigrules"][1]["actions"][1]
+ds_trig_act = ds_tables["trig"]["actions"][1]
+_lua51 = lua51.LuaRuntime()
+_captured_lua: list[str] = []
+_lua51.globals()["a_do_script"] = lambda s: _captured_lua.append(s)
+_lua51.execute(f"mission = {{ trig = {{ actions = {{ [1] = '' }}, func = {{}} }} }};\n{ds_trig_act}")
+# Better: compile & run the saved trig.actions[1] string inside Lua 5.1 directly
+_captured_lua.clear()
+_fn, _err = _lua51.eval("function(c) return loadstring(c), nil end")(ds_trig_act)
+_fn()
+ok("DoScript saves literal Lua text in trigrules & trig.actions (no dictionary lookup)",
+   ds_rule_act.get("text") == doscript_src
+   and "KeyDict_text" not in ds_rule_act
+   and "getValueDictByKey" not in ds_trig_act
+   and _captured_lua == [doscript_src]
+   and doscript_src not in ds_dict_lua,
+   (ds_rule_act, ds_trig_act, _captured_lua))
+
+r_ds = session.open_miz(doscript_miz)
+mid_ds = r_ds["mission_id"]
+ds_trigs = triggers.list_triggers(mid_ds)
+ds_saved = str(OUT / "compat_doscript_literal_saved.miz")
+session.save_miz(mid_ds, path=ds_saved)
+session.close_miz(mid_ds)
+ds_saved_tbl = read_miz_tables(ds_saved)["mission"]
+with zipfile.ZipFile(ds_saved) as _dz2:
+    ds_saved_dict_lua = _dz2.read("l10n/DEFAULT/dictionary").decode("utf-8")
+ds_rt_lost = rt_missing(ds_tables, ds_saved_tbl, "mission")
+ok("DoScript roundtrips without externalizing to dictionary or adding KeyDict_text",
+   doscript_src not in ds_saved_dict_lua
+   and "ActionText" not in ds_saved_dict_lua
+   and ds_trigs[0]["actions"][0]["params"].get("text") == doscript_src
+   and "KeyDict_text" not in ds_saved_tbl["trigrules"][1]["actions"][1]
+   and "getValueDictByKey" not in ds_saved_tbl["trig"]["actions"][1]
+   and ds_rt_lost == [],
+   (ds_saved_dict_lua, ds_trigs, ds_rt_lost))
+
+
+def _mutate_legacy_doscript(m: dict) -> None:
+    m["trigrules"] = {
+        1: {
+            "comment": "LegacyDoScript",
+            "colorItem": "0xffffffff",
+            "eventlist": "",
+            "predicate": "triggerOnce",
+            "rules": {},
+            "actions": {
+                1: {"predicate": "a_do_script", "KeyDict_text": "DictKey_Translation_99", "text": "DictKey_Translation_99"},
+            },
+        }
+    }
+    m["trig"] = {
+        "conditions": {},
+        "actions": {1: 'a_do_script(getValueDictByKey("DictKey_Translation_99")); mission.trig.func[1]=nil;'},
+        "func": {},
+        "flag": {1: True},
+        "events": {},
+        "custom": {},
+        "customStartup": {},
+        "funcStartup": {},
+    }
+
+
+legacy_ds_miz = _build_miz(
+    "compat_doscript_legacy.miz",
+    mutate=_mutate_legacy_doscript,
+)
+# Write legacy script string directly into l10n/DEFAULT/dictionary inside the zip
+import zipfile as _zf  # noqa: E402
+from dcs import lua as _dlua  # noqa: E402
+with _zf.ZipFile(legacy_ds_miz, "r") as _zsrc:
+    _zitems = {it.filename: _zsrc.read(it.filename) for it in _zsrc.infolist()}
+_dmap = _dlua.loads(_zitems["l10n/DEFAULT/dictionary"].decode("utf-8"))["dictionary"]
+_dmap["DictKey_Translation_99"] = "env.info('legacy')"
+_zitems["l10n/DEFAULT/dictionary"] = _dlua.dumps(_dmap, "dictionary", 1).encode("utf-8")
+with _zf.ZipFile(legacy_ds_miz, "w", _zf.ZIP_DEFLATED) as _zdst:
+    for _fnm, _dat in _zitems.items():
+        _zdst.writestr(_fnm, _dat)
+
+r_leg = session.open_miz(legacy_ds_miz)
+mid_leg = r_leg["mission_id"]
+leg_trigs = triggers.list_triggers(mid_leg)
+leg_saved = str(OUT / "compat_doscript_legacy_saved.miz")
+session.save_miz(mid_leg, path=leg_saved)
+session.close_miz(mid_leg)
+leg_saved_tbl = read_miz_tables(leg_saved)["mission"]
+ok("legacy KeyDict_text DoScript upgrades cleanly to literal script on save",
+   leg_trigs[0]["actions"][0]["params"].get("text") == "env.info('legacy')"
+   and leg_saved_tbl["trigrules"][1]["actions"][1].get("text") == "env.info('legacy')"
+   and "KeyDict_text" not in leg_saved_tbl["trigrules"][1]["actions"][1]
+   and "getValueDictByKey" not in leg_saved_tbl["trig"]["actions"][1],
+   (leg_trigs, leg_saved_tbl["trigrules"][1]["actions"][1], leg_saved_tbl["trig"]["actions"][1]))
+
+tmp_ter_sg = Path(tempfile.mkdtemp(prefix="dcs_ter_sg_"))
+orig_sg_for_ter = _paths.saved_games_dir
+try:
+    _paths.saved_games_dir = lambda: tmp_ter_sg  # type: ignore[assignment]
+    tex_res = _ttools.build_terrain_export_miz("Caucasus", name="doscript_check", radius_km=1, step_m=500)
+    tex_tbl = read_miz_tables(tex_res["mission"])["mission"]
+    tex_rule_act = tex_tbl["trigrules"][1]["actions"][1]
+    tex_trig_act = tex_tbl["trig"]["actions"][1]
+    ok("build_terrain_export_miz writes literal a_do_script without KeyDict_text",
+       "KeyDict_text" not in tex_rule_act
+       and "getValueDictByKey" not in tex_trig_act
+       and "doscript_check" in tex_rule_act.get("text", ""),
+       (tex_rule_act, tex_trig_act[:120]))
+finally:
+    _paths.saved_games_dir = orig_sg_for_ter
+    shutil.rmtree(tmp_ter_sg, ignore_errors=True)
+
 failed = [r for r in RESULTS if not r[1]]
 print(f"\n{len(RESULTS) - len(failed)}/{len(RESULTS)} ok")
 sys.exit(1 if failed else 0)

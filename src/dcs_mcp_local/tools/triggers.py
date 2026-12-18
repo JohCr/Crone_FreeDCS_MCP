@@ -293,13 +293,17 @@ def _build(m, table: dict, kind: str, spec: dict):
             continue
         for key in (p, p.lstrip("_")):
             if key in spec:
-                kwargs[p] = _conv(m, p, spec.pop(key))
+                val = spec.pop(key)
+                if cls is action.DoScript and p == "text":
+                    kwargs[p] = "" if val is None else str(val)
+                else:
+                    kwargs[p] = _conv(m, p, val)
                 break
     if spec:
         raise ValueError(f"{cls.__name__}: unknown parameters {list(spec)}; allowed "
                          f"{[p for p in sig.parameters if p != 'self']}")
     if "text" in sig.parameters and "text" not in kwargs:
-        kwargs["text"] = m.string("")
+        kwargs["text"] = "" if cls is action.DoScript else m.string("")
     return cls(**kwargs)
 
 

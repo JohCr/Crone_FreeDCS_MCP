@@ -48,6 +48,15 @@ async def main():
         print("   groups after reload:", [g["name"] for g in groups])
         sessions = await call(s, "list_sessions")
         print("   Sessions:", len(sessions))
+        r_err = await s.call_tool("create_untasked_flight", {
+            "mission_id": mid, "country_name": "USA", "aircraft_type": "A-4E-C",
+            "airfield": "Batumi", "start": "runway", "client": True,
+        })
+        err_txt = "".join(c.text for c in r_err.content if hasattr(c, "text")) if r_err.content else ""
+        print(f"-- unknown aircraft error: {err_txt[:200]}")
+        if not r_err.is_error or "A-4E-C" not in err_txt or "install_mod_export" not in err_txt or "register_mod_types" not in err_txt:
+            print("FAIL: masked or missing unknown aircraft error:", err_txt)
+            sys.exit(1)
 
 
 asyncio.run(main())
